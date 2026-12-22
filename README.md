@@ -4,7 +4,7 @@ Control lights, rooms and zones from a [Kode Dot](https://docs.kode.diy/). The D
 
 ![Simulator screens showing the light list, brightness dial, colour wheel and white temperature slider](preview.png)
 
-See four switches at once. Tap a name to dim a light, change its colour or recall a scene. Save the lights and rooms you use most in **Favs**.
+See four switches at once. Each light with a colour reading shows a sample and its colour name or white temperature. Tap a name to dim a light, change its colour or recall a scene. Save the lights and rooms you use most in **Favs**.
 
 [Try the simulator](#try-the-simulator) · [Build and install](#build-and-install) · [Pair a bridge](#pair-a-bridge)
 
@@ -25,6 +25,8 @@ This independent app is provided by its developer, who is solely responsible for
 Your pairing survives restarts. If the saved IP stops working, the app looks for the same Bridge again and checks its certificate and ID before reusing the key.
 
 ## Everyday controls
+
+A filled power switch means on. A coloured outline shows the last reported colour while off. Rooms and zones without a group colour use their lit bulbs, or their stored colours when the whole group is off. **Mixed** shows two representative colours. The same previews appear in **Favs** and on the dial. Tap **Refresh** to pick up changes made elsewhere.
 
 | To | On the Dot |
 |---|---|

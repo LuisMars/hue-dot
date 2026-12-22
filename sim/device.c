@@ -88,6 +88,12 @@ static Answer simulate(void)
         }
         return a;
     }
+    for (int g=0; g<4; ++g) {
+        lamps[g].tone = (Tone){.hue=-1};
+        lamps[g].mixed = false;
+        for (int k=4; k<8; ++k)
+            if (members[g] & members[k]) include_preview(&lamps[g],&lamps[k]);
+    }
     a.catalog.count = sizeof lamps / sizeof lamps[0];
     a.catalog.items = malloc(sizeof lamps);
     if (!a.catalog.items) return (Answer){.result=NO_MEMORY};

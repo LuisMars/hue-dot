@@ -63,6 +63,32 @@ static Result mock(const Bridge *b, Method method, const char *path, const char 
     return OK;
 }
 
+static Result preview_mock(const Bridge *b, Method method, const char *path, const char *body,
+                           const char **response)
+{
+    (void)b;
+    assert(method == GET && !body);
+    if (!strcmp(path, RES "grouped_light"))
+        *response = DATA("{\"id\":\"" GROUP "\",\"on\":{\"on\":true},\"color\":{}},"
+                         "{\"id\":\"" AREA "\",\"on\":{\"on\":false},\"color_temperature\":{}}");
+    else if (!strcmp(path, RES "zone"))
+        *response = DATA("{\"metadata\":{\"name\":\"Zone\"},\"services\":["
+                         "{\"rtype\":\"grouped_light\",\"rid\":\"" GROUP "\"}],\"children\":["
+                         "{\"rtype\":\"light\",\"rid\":\"" PLUG "\"},"
+                         "{\"rtype\":\"light\",\"rid\":\"" BULB "\"}]}");
+    else if (!strcmp(path, RES "room"))
+        *response = DATA("{\"metadata\":{\"name\":\"Room\"},\"services\":["
+                         "{\"rtype\":\"grouped_light\",\"rid\":\"" AREA "\"}],\"children\":["
+                         "{\"rtype\":\"device\",\"rid\":\"" GROUP "\"}]}");
+    else if (!strcmp(path, RES "light"))
+        *response = DATA("{\"id\":\"" PLUG "\",\"metadata\":{\"name\":\"A\"},\"on\":{\"on\":false},"
+                         "\"owner\":{\"rid\":\"" GROUP "\"},\"color_temperature\":{\"mirek\":370}},"
+                         "{\"id\":\"" BULB "\",\"metadata\":{\"name\":\"B\"},\"on\":{\"on\":true},"
+                         "\"color\":{\"xy\":{\"x\":0.15,\"y\":0.06}}}");
+    else assert(0);
+    return OK;
+}
+
 static Result feature_mock(const Bridge *b, Method method, const char *path, const char *body,
                            const char **response)
 {
@@ -102,6 +128,18 @@ static Catalog api_tests(void)
     override = NULL;
     assert(pair(&b,mock) == OK && valid_bridge(&b));
     Catalog c = {0};
+    Catalog preview = {0};
+    assert(discover(&b,preview_mock,&preview) == OK && preview.count == 4);
+    Target *zone = &preview.items[0], *room = &preview.items[1];
+    assert(zone->on && zone->tone.hue == 240 && !zone->mixed);
+    assert(!room->on && room->tone.mirek == 370);
+    include_preview(zone,&preview.items[3]);
+    assert(!zone->mixed);
+    preview.items[2].on = true;
+    include_preview(zone,&preview.items[2]);
+    assert(zone->mixed && zone->second.mirek == 370);
+    free(preview.items);
+    puts("Group previews from zone lights, room devices and mixed colours passed");
     assert(discover(&b,mock,&c) == OK && c.count == 4);
     assert(c.items[0].kind == ZONE && c.items[0].brightness == 72);
     assert(!strcmp(c.items[0].name,"Salón y baño"));

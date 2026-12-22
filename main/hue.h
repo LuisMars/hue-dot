@@ -18,6 +18,8 @@ typedef struct {
     bool color, white, favorite;
     int coolest, warmest;
     Tone tone;
+    bool mixed;
+    Tone second;  // A second representative colour for mixed rooms and zones
     Gamut gamut;
 } Target;
 
@@ -41,6 +43,7 @@ bool valid_ip(const char *s);
 bool valid_bridge(const Bridge *b);
 Result identify(Bridge *b, Request request);
 Result pair(Bridge *b, Request request);
+void include_preview(Target *group, const Target *lamp);
 Result discover(const Bridge *b, Request request, Catalog *out);
 Result change(const Bridge *b, Request request, const Target *target, int brightness);
 Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog *out);

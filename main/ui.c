@@ -546,6 +546,81 @@ static void palette(lv_obj_t *scr)
     update_preview();
 }
 
+static bool has_preview(const Target *t)
+{
+    return t->tone.mirek > 0 || t->tone.hue >= 0;
+}
+
+// A filled switch is on. Keep the saved tone visible as an outline while off.
+static void style_power(lv_obj_t *button, const Target *t, bool on, int border)
+{
+    if (!has_preview(t)) return;
+    if (!t->mixed) {
+        if (!on) {
+            lv_obj_set_style_border_width(button,border,0);
+            lv_obj_set_style_border_color(button,lv_color_hex(accent_for(t->tone)),0);
+        }
+        return;
+    }
+    lv_obj_set_style_bg_color(button,lv_color_hex(accent_for(t->tone)),0);
+    lv_obj_set_style_bg_grad_color(button,lv_color_hex(accent_for(t->second)),0);
+    lv_obj_set_style_bg_grad_dir(button,LV_GRAD_DIR_HOR,0);
+    lv_obj_set_style_bg_grad_dir(button,LV_GRAD_DIR_NONE,LV_STATE_PRESSED);
+    if (!on) {
+        // LVGL borders are solid. Mask the middle to keep both colours visible.
+        lv_obj_t *centre = lv_obj_create(button);
+        lv_obj_remove_style_all(centre);
+        lv_obj_set_clickable(centre,false);
+        lv_obj_set_scrollable(centre,false);
+        int width = lv_obj_get_style_width(button,0);
+        int height = lv_obj_get_style_height(button,0);
+        lv_obj_set_size(centre,width-2*border,height-2*border);
+        lv_obj_center(centre);
+        lv_obj_set_style_radius(centre,lv_obj_get_style_radius(button,0)-border,0);
+        lv_obj_set_style_bg_opa(centre,LV_OPA_COVER,0);
+        lv_obj_set_style_bg_color(centre,lv_color_hex(PANEL),0);
+        lv_obj_move_to_index(centre,0);
+    }
+}
+
+static void sample_dot(lv_obj_t *card, lv_obj_t *caption, Tone tone, int offset)
+{
+    lv_obj_t *dot = lv_obj_create(card);
+    lv_obj_remove_style_all(dot);
+    lv_obj_set_clickable(dot,false);
+    lv_obj_set_scrollable(dot,false);
+    lv_obj_set_size(dot,18,18);
+    lv_obj_set_style_radius(dot,LV_RADIUS_CIRCLE,0);
+    lv_color_t color = tone.mirek ? white_preview(tone.mirek) :
+                       lv_color_hsv_to_rgb(tone.hue,tone.saturation,100);
+    lv_obj_set_style_bg_color(dot,color,0);
+    lv_obj_set_style_bg_opa(dot,LV_OPA_COVER,0);
+    lv_obj_set_style_border_width(dot,1,0);
+    lv_obj_set_style_border_color(dot,lv_color_hex(WHITE),0);
+    lv_obj_align_to(dot,caption,LV_ALIGN_OUT_LEFT_MID,offset-8,0);
+}
+
+static void list_status(lv_obj_t *card, const Target *t)
+{
+    char status[52], level[12], temperature[16];
+    if (t->on && t->brightness >= 0) snprintf(level,sizeof level,"%d%%",t->brightness);
+    else strcpy(level,t->on ? "On" : "Off");
+    static const char *const kind[] = {"Zone  /  ","Room  /  ","Light  /  "};
+    const char *prefix = ui.filter == FAVS ? kind[t->kind] : "";
+    const char *name = NULL;
+    if (t->mixed) name = "mixed";
+    else if (t->tone.mirek) {
+        int m = t->tone.mirek;
+        snprintf(temperature,sizeof temperature,"%d K",(1000000+m/2)/m);
+        name = temperature;
+    } else if (has_preview(t)) name = colour_name(t->tone);
+    snprintf(status,sizeof status,"%s%s%s%s",prefix,level,name ? "  /  " : "",name ? name : "");
+    int inset = t->mixed ? 20 : name ? 13 : 0;
+    lv_obj_t *caption = label(card,status,inset,18,LV_SIZE_CONTENT,FONT(18),t->on ? WHITE : MUTED);
+    if (name) sample_dot(card,caption,t->tone,t->mixed ? -14 : 0);
+    if (t->mixed) sample_dot(card,caption,t->second,0);
+}
+
 static void list_page(lv_obj_t *scr)
 {
     bool scenes = ui.page == SCENE_LIST;
@@ -575,17 +650,11 @@ static void list_page(lv_obj_t *scr)
                                &kui_font_name,WHITE);
         lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
         if (scenes) continue;
-        char status[40], level[12];
-        if (t->on && t->brightness >= 0) snprintf(level,sizeof level,"%d%%",t->brightness);
-        else strcpy(level,t->on ? "On" : "Off");
-        if (ui.filter == FAVS) {
-            static const char *const kind[] = {"Zone","Room","Light"};
-            snprintf(status,sizeof status,"%s  /  %s",kind[t->kind],level);
-        } else strcpy(status,level);
-        label(card,status,0,18,240,FONT(18),t->on ? AMBER : MUTED);
+        list_status(card,t);
         unsigned accent = accent_for(t->tone);
         lv_obj_t *toggle = button(LV_SYMBOL_POWER,ROW+ROWS+row,139,y,88,68,FONT(32),
                                   t->on ? accent : PANEL,t->on ? INK : WHITE);
+        style_power(toggle,t,t->on,3);
         lv_obj_set_ext_click_area(toggle,2);
     }
     int pages = (n+ROWS-1)/ROWS;
@@ -675,6 +744,7 @@ static void control_page(lv_obj_t *scr)
     }
     lv_obj_t *power = button("",POWER,0,14,164,164,FONT(24),on ? accent : PANEL,WHITE);
     lv_obj_set_style_radius(power,LV_RADIUS_CIRCLE,0);
+    style_power(power,t,on,6);
     // Give the ring first refusal on diagonal touches. The arc's advanced
     // hit test lets central taps through to the power switch.
     if (arc) lv_obj_move_to_index(arc,-1);

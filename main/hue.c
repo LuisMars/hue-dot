@@ -147,19 +147,67 @@ static void copy_name(Target *t, const char *name)
     t->name[len] = '\0';
 }
 
+// A grouped_light can expose capabilities without reporting xy or mirek.
+// Show lit members for an active group, or the stored colours while it is off.
+void include_preview(Target *group, const Target *lamp)
+{
+    Tone a = group->tone, b = lamp->tone;
+    if (group->mixed || group->on != lamp->on || (b.hue < 0 && !b.mirek)) return;
+    if (a.hue < 0 && !a.mirek) {
+        group->tone = b;
+        return;
+    }
+    // Ignore small differences in the readings of similar bulbs.
+    if (a.mirek || b.mirek) {
+        if (a.mirek && b.mirek && abs(a.mirek-b.mirek) <= 8) return;
+    } else {
+        int angle = abs(a.hue-b.hue);
+        if (a.saturation < 6 && b.saturation < 6) return;
+        if ((angle <= 12 || angle >= 348) && abs(a.saturation-b.saturation) <= 12) return;
+    }
+    group->mixed = true;
+    group->second = b;
+}
+
+typedef char DeviceId[37];
+
+static void group_preview(Target *group, const cJSON *area, const Target *lamps,
+                          const DeviceId *owners, int count)
+{
+    if (group->tone.hue >= 0 || group->tone.mirek) return;
+    const cJSON *member;
+    cJSON_ArrayForEach(member, field(area,"children")) {
+        const char *type = str(member,"rtype"), *rid = str(member,"rid");
+        if (!type || !uuid(rid)) continue;
+        bool device = !strcmp(type,"device");
+        if (!device && strcmp(type,"light")) continue;
+        for (int i=0; i<count; ++i) {
+            if (strcmp(rid,device ? owners[i] : lamps[i].rid)) continue;
+            include_preview(group,&lamps[i]);
+            if (group->mixed) return;
+        }
+    }
+}
+
 Result discover(const Bridge *b, Request request, Catalog *out)
 {
     const char *paths[] = {API "zone", API "room", API "light"};
     cJSON *groups = NULL;
     Result r = resources(b, request, API "grouped_light", NULL, &groups);
     Catalog next = {0};
-    for (int k = 0; r == OK && k < KIND_COUNT; ++k) {
+    // Resolve room device IDs and zone light IDs from the existing four reads.
+    DeviceId *owners = NULL;
+    int lamps = 0;
+    const Kind kinds[] = {LIGHT, ZONE, ROOM};
+    for (int step = 0; r == OK && step < KIND_COUNT; ++step) {
+        Kind k = kinds[step];
         cJSON *root = NULL;
         r = resources(b, request, paths[k], NULL, &root);
         if (r == OK) {
             const cJSON *items = field(root, "data"), *item;
             int n = cJSON_GetArraySize(items);
             if (n) {
+                if (k == LIGHT && !(owners = calloc(n,sizeof(DeviceId)))) r = NO_MEMORY;
                 Target *p = realloc(next.items, (next.count + n) * sizeof(Target));
                 if (!p) r = NO_MEMORY;
                 else next.items = p;
@@ -194,12 +242,18 @@ Result discover(const Bridge *b, Request request, Catalog *out)
                 double m = cJSON_GetNumberValue(field(temp, "mirek"));
                 if (m >= 1 && m <= 1000 && !cJSON_IsFalse(field(temp,"mirek_valid")))
                     t->tone.mirek = clamp_white((int)m,t->coolest,t->warmest);
+                if (k == LIGHT) {
+                    const char *owner = str(field(lamp,"owner"),"rid");
+                    if (uuid(owner)) strcpy(owners[lamps],owner);
+                    ++lamps;
+                } else group_preview(t,item,next.items,owners,lamps);
                 double v = cJSON_GetNumberValue(field(field(lamp, "dimming"), "brightness"));
                 if (v >= 0 && v <= 100) t->brightness = (int)(v + 0.5);
             }
         }
         cJSON_Delete(root);
     }
+    free(owners);
     cJSON_Delete(groups);
     if (r == OK && !next.count) r = EMPTY;
     if (r != OK) {

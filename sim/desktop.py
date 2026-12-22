@@ -29,7 +29,16 @@ if "--smoke" in sys.argv:
     device.touch(205, 283, 0)
     image(50)
     off = image(180)
-    assert off and off != first and off.count(b"\xff\xc6\x53") < first.count(b"\xff\xc6\x53")
+
+    def pixel(frame, x, y):
+        at = len(frame) - 410*502*3 + (y*410+x)*3
+        return frame[at:at+3]
+
+    panel = bytes.fromhex("242b32")
+    assert pixel(first, 154, 265) != panel and pixel(off, 154, 265) == panel
+    assert pixel(first, 126, 265) != pixel(first, 283, 265)
+    for x in (126, 283):
+        assert pixel(off, x, 265) == pixel(first, x, 265)
     device.ui_key(keys["Right"])
     other = image(50)
     assert other and other != off
