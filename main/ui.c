@@ -303,11 +303,23 @@ static lv_obj_t *button(const char *s, int tap, int x, int y, int w, int h,
     lv_obj_align(o, LV_ALIGN_CENTER, x, y);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(0x48525c), LV_STATE_PRESSED);
+    // Keep dark glyphs readable on bright power buttons during a press.
+    unsigned pressed = fg == INK || (tap == POWER && bg != PANEL) ? WHITE : 0x313c47;
+    lv_obj_set_style_bg_color(o, lv_color_hex(pressed), LV_STATE_PRESSED);
     lv_obj_set_style_radius(o, 12, 0);
     lv_obj_add_event_cb(o, clicked, LV_EVENT_CLICKED, (void *)(intptr_t)tap);
     if (*s) label(o, s, 0, 0, w, font, fg);
     return o;
+}
+
+// Lower actions have a visible surface and a little extra tolerance at the
+// edges. Keep at least 8 px between surfaces so neighbouring targets never overlap.
+static void bottom(const char *text, int tap, int x, int y, int width, int height,
+                   const lv_font_t *font, unsigned bg, unsigned fg)
+{
+    lv_obj_t *o = button(text,tap,x,y,width,height,font,bg,fg);
+    lv_obj_set_style_radius(o,22,0);
+    lv_obj_set_ext_click_area(o,4);
 }
 
 static void arc_move(lv_event_t *e)
@@ -327,16 +339,16 @@ static void tabs(void)
     for (int k = 0; k <= FAVS; ++k) {
         if (nth(k,0) < 0) continue;
         bool active = k == ui.filter;
-        button(titles[k], TAB+k, (2*pos++ - count + 1)*w/2,-195,w-4,50,FONT(18),
+        button(titles[k], TAB+k, (2*pos++ - count + 1)*w/2,-195,w-4,62,count == 4 ? FONT(18) : FONT(24),
                active ? PANEL : INK, active ? AMBER : MUTED);
     }
 }
 
 static void heading(const char *title)
 {
-    button(LV_SYMBOL_LEFT,CANCEL,-142,-183,54,60,FONT(24),INK,MUTED);
-    label(lv_screen_active(),title,0,-184,228,FONT(24),AMBER);
-    lv_obj_t *name = label(lv_screen_active(),current()->name,0,-124,350,&kui_font_name,WHITE);
+    button(LV_SYMBOL_LEFT,CANCEL,-133,-178,76,76,FONT(32),PANEL,WHITE);
+    label(lv_screen_active(),title,0,-181,186,FONT(24),AMBER);
+    lv_obj_t *name = label(lv_screen_active(),current()->name,0,-124,342,&kui_font_name,WHITE);
     lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
 }
 
@@ -361,10 +373,15 @@ static void list_page(lv_obj_t *scr)
     for (int row = 0; row < ROWS && base + row < n; ++row) {
         int pos = base + row;
         const Target *t = scenes ? &ui.scenes.items[pos] : &ui.catalog.items[nth(ui.filter,pos)];
-        int y = scenes ? -65 + row*62 : -112 + row*77;
+        int y = scenes ? -76 + row*60 : -121 + row*73;
         unsigned bg = selected == pos ? 0x343e48 : PANEL;
-        lv_obj_t *card = button("",ROW+row,scenes ? 0 : -38,y,scenes ? 338 : 272,
+        lv_obj_t *card = button("",ROW+row,scenes ? 0 : -48,y,scenes ? 344 : 270,
                                 scenes ? 56 : 68,FONT(18),bg,WHITE);
+        lv_obj_set_ext_click_area(card,2);
+        if (pos == selected && n > 1) {
+            lv_obj_set_style_outline_width(card,2,0);
+            lv_obj_set_style_outline_color(card,lv_color_hex(MUTED),0);
+        }
         lv_obj_t *name = label(card,t->name,0,scenes ? 0 : -11,scenes ? 308 : 248,
                                &kui_font_name,WHITE);
         lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -378,20 +395,27 @@ static void list_page(lv_obj_t *scr)
         } else strcpy(status,level);
         label(card,status,0,18,240,FONT(18),t->on ? AMBER : MUTED);
         unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
-        button(LV_SYMBOL_POWER,ROW+ROWS+row,140,y,68,68,FONT(24),
-               t->on ? accent : PANEL,t->on ? INK : MUTED);
+        lv_obj_t *toggle = button(LV_SYMBOL_POWER,ROW+ROWS+row,139,y,88,68,FONT(32),
+                                  t->on ? accent : PANEL,t->on ? INK : WHITE);
+        lv_obj_set_ext_click_area(toggle,2);
     }
     int pages = (n+ROWS-1)/ROWS;
     if (pages > 1) {
-        button(LV_SYMBOL_LEFT,PREV,-108,184,64,58,FONT(24),INK,MUTED);
-        button(LV_SYMBOL_RIGHT,NEXT,108,184,64,58,FONT(24),INK,MUTED);
+        bottom(LV_SYMBOL_LEFT,PREV,-116,180,100,82,FONT(32),PANEL,WHITE);
+        bottom(LV_SYMBOL_RIGHT,NEXT,116,180,100,82,FONT(32),PANEL,WHITE);
     }
     char progress[36];
     if (ui.busy) strcpy(progress,"Updating...");
     else if (pages > 1) snprintf(progress,sizeof progress,"%s%d / %d",
                                  scenes ? "" : LV_SYMBOL_REFRESH "  ",base/ROWS+1,pages);
     else strcpy(progress, scenes ? "Back" : LV_SYMBOL_REFRESH "  Refresh");
-    button(progress,scenes ? CANCEL : SYNC,0,184,146,56,FONT(18),INK,MUTED);
+    if (scenes && pages > 1) {
+        // The page counter is a readout. Use the back arrow to leave scenes.
+        label(scr,progress,0,180,124,FONT(24),WHITE);
+    } else {
+        const lv_font_t *font = pages > 1 && (pages > 9 || ui.busy) ? FONT(18) : FONT(24);
+        bottom(progress,scenes ? CANCEL : SYNC,0,180,pages > 1 ? 116 : 250,82,font,PANEL,WHITE);
+    }
 }
 
 static void palette(lv_obj_t *scr)
@@ -406,24 +430,25 @@ static void palette(lv_obj_t *scr)
     for (int i = first; i < last; ++i) {
         int row = (i-first)/3;
         int y = 28 + (2*row - (last-first)/3 + 1)*46;
-        lv_obj_t *chip = button("",SWATCH+i,(i%3-1)*106,y,78,78,FONT(24),swatches[i],INK);
-        lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE,0);
+        lv_obj_t *chip = button(names[i],SWATCH+i,(i%3-1)*106,y,80,80,FONT(18),swatches[i],INK);
+        lv_obj_set_style_radius(chip, 24,0);
+        lv_obj_set_ext_click_area(chip,4);
         if (i == ui.swatch) {
             lv_obj_set_style_outline_width(chip,3,0);
             lv_obj_set_style_outline_pad(chip,3,0);
             lv_obj_set_style_outline_color(chip,lv_color_hex(WHITE),0);
         }
     }
-    label(scr,ui.busy ? "Applying..." : names[ui.swatch],0,192,270,FONT(24),WHITE);
+    label(scr,ui.busy ? "Applying..." : "Tap to apply",0,192,270,FONT(18),MUTED);
 }
 
 static void settings(void)
 {
     heading("Options");
-    button(current()->favorite ? "Remove favourite" : "Add favourite",PIN,0,-52,310,60,FONT(24),AMBER,INK);
-    button(LV_SYMBOL_REFRESH "  Refresh",SYNC,0,20,310,60,FONT(24),PANEL,WHITE);
-    button("Change Bridge",SEARCH,0,92,310,60,FONT(24),PANEL,WHITE);
-    button("Forget Bridge",ASK_FORGET,0,167,264,60,FONT(18),INK,ERROR);
+    bottom(current()->favorite ? "Remove favourite" : "Add favourite",PIN,0,-65,328,72,FONT(24),AMBER,INK);
+    bottom(LV_SYMBOL_REFRESH "  Refresh",SYNC,0,15,328,72,FONT(24),PANEL,WHITE);
+    bottom("Change Bridge",SEARCH,0,95,328,72,FONT(24),PANEL,WHITE);
+    bottom("Forget Bridge",ASK_FORGET,0,179,308,80,FONT(24),PANEL,ERROR);
 }
 
 static void welcome(lv_obj_t *scr)
@@ -434,18 +459,18 @@ static void welcome(lv_obj_t *scr)
     label(scr,"Some lighting effects can trigger migraines or seizures. Stop immediately if you feel unwell.",
           0,25,342,FONT(18),WHITE);
     label(scr,ui.error ? messages[ui.error] : "Your Bridge key is stored on this Dot without encryption.",
-          0,110,332,FONT(18),ui.error ? ERROR : MUTED);
-    button(ui.busy ? "Saving..." : "Continue",GO,0,182,242,60,FONT(24),AMBER,INK);
+          0,101,332,FONT(18),ui.error ? ERROR : MUTED);
+    bottom(ui.busy ? "Saving..." : "Continue",GO,0,179,288,88,FONT(24),AMBER,INK);
 }
 
 static void confirm_forget(lv_obj_t *scr)
 {
-    label(scr,"Forget Bridge?",0,-152,344,&kui_font_title,WHITE);
+    label(scr,"Forget Bridge?",0,-176,344,&kui_font_title,WHITE);
     label(scr,"Remove the saved key and all favourites from this Dot. Pair again to reconnect.",
-          0,-43,334,FONT(24),WHITE);
-    label(scr,"This keeps access enabled on the Bridge itself.",0,52,320,FONT(18),MUTED);
-    button(ui.busy ? "Removing..." : "Forget",REMOVE,0,126,262,60,FONT(24),ERROR,INK);
-    button("Cancel",CANCEL,0,192,226,54,FONT(18),INK,WHITE);
+          0,-77,334,FONT(24),WHITE);
+    label(scr,"This keeps access enabled on the Bridge itself.",0,19,320,FONT(18),MUTED);
+    bottom(ui.busy ? "Removing..." : "Forget",REMOVE,0,91,284,80,FONT(24),ERROR,INK);
+    bottom("Cancel",CANCEL,0,181,284,80,FONT(24),PANEL,WHITE);
 }
 
 static void control_page(lv_obj_t *scr)
@@ -454,25 +479,28 @@ static void control_page(lv_obj_t *scr)
     tabs();
     int count = total();
     if (count > 1) {
-        button(LV_SYMBOL_LEFT,PREV,-168,-125,62,68,FONT(24),INK,MUTED);
-        button(LV_SYMBOL_RIGHT,NEXT,168,-125,62,68,FONT(24),INK,MUTED);
+        button(LV_SYMBOL_LEFT,PREV,-165,-128,78,66,FONT(32),INK,WHITE);
+        button(LV_SYMBOL_RIGHT,NEXT,165,-128,78,66,FONT(32),INK,WHITE);
     }
-    lv_obj_t *name = label(scr,t->name,0,-125,272,&kui_font_title,WHITE);
+    lv_obj_t *name = label(scr,t->name,0,-130,count > 1 ? 250 : 350,&kui_font_title,WHITE);
     lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
 
     int preview = ui.busy && ui.job.action == WRITE ? ui.job.brightness : ui.pending;
     int level = preview > 0 ? preview : t->brightness;
     bool on = preview > 0 || t->on;
     unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
+    lv_obj_t *arc = NULL;
     if (level >= 0) {
-        lv_obj_t *arc = lv_arc_create(scr);
-        lv_obj_set_size(arc,260,260);
-        lv_obj_align(arc,LV_ALIGN_CENTER,0,32);
+        arc = lv_arc_create(scr);
+        lv_obj_set_size(arc,236,236);
+        lv_obj_set_adv_hittest(arc,true);
+        lv_obj_set_ext_click_area(arc,6);
+        lv_obj_align(arc,LV_ALIGN_CENTER,0,14);
         lv_arc_set_range(arc,1,100);
         lv_arc_set_value(arc,level > 0 ? level : 1);
         lv_arc_set_bg_angles(arc,125,55);
         lv_obj_set_style_arc_color(arc,lv_color_hex(PANEL),LV_PART_MAIN);
-        lv_obj_set_style_arc_color(arc,lv_color_hex(on ? accent : 0x59636b),LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(arc,lv_color_hex(on ? accent : 0x83929e),LV_PART_INDICATOR);
         lv_obj_set_style_arc_width(arc,18,LV_PART_MAIN);
         lv_obj_set_style_arc_width(arc,18,LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(arc,lv_color_hex(WHITE),LV_PART_KNOB);
@@ -480,8 +508,11 @@ static void control_page(lv_obj_t *scr)
         lv_obj_add_event_cb(arc,arc_move,LV_EVENT_VALUE_CHANGED,NULL);
         lv_obj_add_event_cb(arc,arc_move,LV_EVENT_RELEASED,NULL);
     }
-    lv_obj_t *power = button("",POWER,0,32,176,176,FONT(24),on ? accent : PANEL,WHITE);
+    lv_obj_t *power = button("",POWER,0,14,164,164,FONT(24),on ? accent : PANEL,WHITE);
     lv_obj_set_style_radius(power,LV_RADIUS_CIRCLE,0);
+    // Give the ring first refusal on diagonal touches. The arc's advanced
+    // hit test lets central taps through to the power switch.
+    if (arc) lv_obj_move_to_index(arc,-1);
     unsigned text = on ? INK : WHITE;
     label(power,LV_SYMBOL_POWER,0,-31,90,FONT(32),text);
     ui.number = label(power,on ? "On" : "Off",0,24,164,FONT(48),text);
@@ -489,16 +520,21 @@ static void control_page(lv_obj_t *scr)
 
     bool colors = t->color || t->white;
     bool scenes = t->area[0];
-    button(LV_SYMBOL_LIST,SHOW_LIST,-137,177,62,60,FONT(24),INK,MUTED);
-    button(LV_SYMBOL_SETTINGS,OPTIONS,137,177,62,60,FONT(24),INK,MUTED);
-    if (ui.busy) label(scr,"Updating...",0,177,188,FONT(18),MUTED);
-    else if (colors && scenes) {
-        button(LV_SYMBOL_TINT,SHOW_COLOR,-65,177,62,54,FONT(24),PANEL,AMBER);
-        button("Scenes",SHOW_SCENES,36,177,120,54,FONT(18),PANEL,WHITE);
+    bool four = colors && scenes;
+    int side = four ? 132 : 120;
+    int width = four ? 80 : 104;
+    int height = four ? 88 : 92;
+    int y = four ? 166 : 168;
+    bottom(LV_SYMBOL_LIST,SHOW_LIST,-side,y,width,height,FONT(32),PANEL,WHITE);
+    bottom(LV_SYMBOL_SETTINGS,OPTIONS,side,y,width,height,FONT(32),PANEL,WHITE);
+    if (ui.busy) label(scr,"Updating...",0,y,132,FONT(18),MUTED);
+    else if (four) {
+        bottom(LV_SYMBOL_TINT,SHOW_COLOR,-44,y,width,height,FONT(32),PANEL,AMBER);
+        bottom("Scenes",SHOW_SCENES,44,y,width,height,FONT(18),PANEL,WHITE);
     } else if (colors || scenes) {
-        const char *action = scenes ? "Scenes" : t->color ? LV_SYMBOL_TINT "  Colour" : "White";
-        button(action,scenes ? SHOW_SCENES : SHOW_COLOR,0,177,168,54,FONT(18),PANEL,WHITE);
-    } else button(LV_SYMBOL_REFRESH,SYNC,0,177,100,54,FONT(24),INK,MUTED);
+        const char *action = scenes ? "Scenes" : t->color ? "Colour" : "White";
+        bottom(action,scenes ? SHOW_SCENES : SHOW_COLOR,0,y,120,height,FONT(24),PANEL,WHITE);
+    } else bottom(LV_SYMBOL_REFRESH,SYNC,0,y,120,height,FONT(32),PANEL,WHITE);
 }
 
 void ui_tick(void)
@@ -527,24 +563,24 @@ void ui_tick(void)
         bool pairing = ui.page == PAIRING;
         bool retry = ui.paired && ui.error != UNAUTHORIZED;
         if (ui.paired && ui.catalog.count)
-            button(LV_SYMBOL_CLOSE,CANCEL,-138,-186,54,50,FONT(18),INK,MUTED);
+            button(LV_SYMBOL_CLOSE,CANCEL,-136,-178,72,72,FONT(24),PANEL,WHITE);
         bool can_forget = !pairing && ui.paired;
-        label(scr,pairing ? "Bridge found" : "Hue Bridge",0,-152,340,FONT(32),WHITE);
+        label(scr,pairing ? "Bridge found" : "Hue Bridge",0,-166,278,&kui_font_name,WHITE);
         if (pairing) {
             char name[32];
             snprintf(name,sizeof name,"Hue Bridge - %.6s",ui.ids[ui.choice]+10);
-            label(scr,name,0,-89,285,FONT(24),AMBER);
+            label(scr,name,0,-89,254,FONT(24),AMBER);
             if (ui.count > 1) {
-                button(LV_SYMBOL_LEFT,PREV,-164,-89,64,62,FONT(24),INK,MUTED);
-                button(LV_SYMBOL_RIGHT,NEXT,164,-89,64,62,FONT(24),INK,MUTED);
+                button(LV_SYMBOL_LEFT,PREV,-166,-89,76,72,FONT(32),INK,WHITE);
+                button(LV_SYMBOL_RIGHT,NEXT,166,-89,76,72,FONT(32),INK,WHITE);
             }
         }
         label(scr,ui.error ? messages[ui.error] : "Press the round button on your Bridge, then tap Pair.",
-              0,pairing ? 0 : -43,340,FONT(24),ui.error ? ERROR : WHITE);
+              0,pairing ? -4 : -78,340,FONT(24),ui.error ? ERROR : WHITE);
         const char *action = pairing ? "Pair" : (retry ? "Refresh" : "Scan again");
-        button(ui.busy ? "Connecting..." : action,GO,0,can_forget ? 54 : 108,264,68,FONT(24),AMBER,INK);
-        if (pairing || retry) button("Scan again",SEARCH,0,can_forget ? 123 : 185,210,56,FONT(18),INK,MUTED);
-        if (can_forget) button("Forget Bridge",ASK_FORGET,0,185,246,54,FONT(18),INK,ERROR);
+        bottom(ui.busy ? "Connecting..." : action,GO,0,can_forget ? 3 : 89,300,80,FONT(24),AMBER,INK);
+        if (pairing || retry) bottom("Scan again",SEARCH,0,can_forget ? 91 : 179,300,80,FONT(24),PANEL,WHITE);
+        if (can_forget) bottom("Forget Bridge",ASK_FORGET,0,179,300,80,FONT(24),PANEL,ERROR);
     }
 }
 

@@ -138,10 +138,46 @@ static void flush(lv_display_t *d, const lv_area_t *area, uint8_t *data)
     lv_display_flush_ready(d);
 }
 
+// Nominal pixel pitch is 0.081 mm. Check the actual LVGL touch rectangles,
+// including any padding, rather than only checking button visuals.
+static void check_targets(const char *view)
+{
+    lv_obj_t *screen = lv_screen_active();
+    uint32_t count = lv_obj_get_child_count(screen);
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t *o = lv_obj_get_child(screen,i);
+        if (!lv_obj_check_type(o,&lv_button_class)) continue;
+        lv_area_t a;
+        lv_obj_get_click_area(o,&a);
+        assert(a.x1 >= 0 && a.x2 < 410 && a.y1 >= 0 && a.y2 < 502);
+        if ((a.y1 + a.y2)/2 >= 410) {
+            assert(lv_area_get_width(&a) >= 88 && lv_area_get_height(&a) >= 88);
+            // The central 88px of each footer target must fit the glass.
+            int x = (a.x1+a.x2+1)/2;
+            int y = (a.y1+a.y2+1)/2;
+            int left = 114 - (x-44), right = (x+43) - 295;
+            int dx = left > right ? left : right;
+            int dy = y+43 - 387;
+            if (dx > 0) assert(dx*dx + dy*dy <= 114*114);
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            lv_obj_t *other = lv_obj_get_child(screen,j);
+            if (!lv_obj_check_type(other,&lv_button_class)) continue;
+            lv_area_t b;
+            lv_obj_get_click_area(other,&b);
+            if (a.x2 >= b.x1 && a.x1 <= b.x2 && a.y2 >= b.y1 && a.y1 <= b.y2) {
+                fprintf(stderr,"%s: overlapping targets %u and %u\n",view,i,j);
+                assert(false);
+            }
+        }
+    }
+}
+
 static void capture(const char *dir, const char *name)
 {
     ui_tick();
     lv_refr_now(display);
+    check_targets(name);
     if (!dir) return;
     char path[512];
     snprintf(path,sizeof path,"%s/%s.ppm",dir,name);
@@ -231,7 +267,15 @@ int main(int argc, char **argv)
         lv_font_glyph_dsc_t glyph;
         assert(lv_font_get_glyph_dsc(font, &glyph, *p, 0) && !glyph.is_placeholder);
     }
-    tap(205,428);
+    // A group with both colours and scenes has four distinct footer buttons.
+    c.items[0].color = true;
+    ui_key(NEXT);
+    capture(dir,"four_buttons");
+    tap(119,453); // left edge of the droplet
+    capture(dir,"group_color");
+    ui_key(BACK);
+    capture(NULL,"");
+    tap(209,453); // left edge of Scenes
     assert(last.action == SCENES);
     Catalog scenes = {.items=calloc(5,sizeof(Target)),.count=5};
     for (int i=0;i<5;++i) {
@@ -240,6 +284,10 @@ int main(int argc, char **argv)
     }
     ui_answer((Answer){.paired=true,.catalog=scenes});
     capture(dir,"scenes");
+    tap(359,463); // outer edge of the next page arrow
+    capture(dir,"last_scene");
+    tap(48,463); // outer edge of the previous page arrow
+    capture(NULL,"");
     ui_key(NEXT);
     ui_key(POWER);
     assert(last.action == RECALL && !strcmp(last.target.name,"Escena 5"));
@@ -250,15 +298,15 @@ int main(int argc, char **argv)
     ui_answer((Answer){.paired=true,.catalog=refreshed});
     c=refreshed;
     capture(NULL,"");
-    tap(342,428);
+    tap(376,452); // outer edge of the gear
     capture(dir,"options");
-    tap(205,219);
+    tap(205,186);
     assert(last.action == FAVORITE);
     ui_answer((Answer){.paired=true});
     capture(dir,"favorite");
     assert(c.items[0].favorite);
     tap(342,428);
-    tap(205,219);
+    tap(205,186);
     ui_answer((Answer){.paired=true});
     capture(NULL,"");
     assert(!c.items[0].favorite);
@@ -298,7 +346,10 @@ int main(int argc, char **argv)
     ui_answer((Answer){.paired=true});
     capture(NULL,"");
     tap(150,139);
-    tap(205,428);
+    tap(42,453); // list, close to the lower left corner
+    capture(dir,"back_to_list");
+    tap(150,139);
+    tap(259,457); // right edge of Colour
     capture(dir,"palette");
     tap(205,279);
     assert(last.action == COLOR && last.choice == BLUE);
@@ -338,12 +389,35 @@ int main(int argc, char **argv)
     ui_answer((Answer){.result=OFFLINE,.paired=true});
     capture(dir,"offline");
     tap(205,436);
-    tap(205,377);
+    tap(205,342);
     assert(last.action == FORGET);
     ui_answer((Answer){0});
     capture(dir,"forgotten");
     ui_key(POWER);
     assert(last.action == ACKNOWLEDGE);
+    ui_answer((Answer){0});
+    assert(last.action == LOAD);
+    Catalog many = {.items=calloc(5,sizeof(Target)),.count=5};
+    assert(many.items);
+    for (int i=0; i<many.count; ++i) {
+        many.items[i].kind=LIGHT;
+        snprintf(many.items[i].rid,sizeof many.items[i].rid,"%d",i);
+        snprintf(many.items[i].name,sizeof many.items[i].name,"Lámpara %d",i+1);
+    }
+    ui_answer((Answer){.paired=true,.catalog=many});
+    capture(dir,"paged");
+    tap(344,383); // lower edge of the fourth power button
+    assert(last.action == WRITE && !strcmp(last.target.rid,"3"));
+    ui_answer((Answer){.paired=true});
+    capture(NULL,"");
+    tap(358,463);
+    tap(344,130);
+    assert(last.action == WRITE && !strcmp(last.target.rid,"4"));
+    ui_answer((Answer){.paired=true});
+    capture(NULL,"");
+    tap(151,466);
+    assert(last.action == REFRESH);
+    puts("Button separation, rounded corners and footer edge taps passed");
     puts("First use, storage retry, cancel and forget passed");
     puts("Accents, scenes, colour, favourites, list, touch and D-pad controls passed");
     return 0;
