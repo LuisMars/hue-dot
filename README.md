@@ -1,6 +1,6 @@
-# Light Remote for Philips Hue
+# Hue Dot
 
-Control lights, rooms and zones from a [Kode Dot](https://docs.kode.diy/). The Dot finds your Bridge on the local network and talks to it directly over HTTPS. No IP address to type or cloud account to connect.
+Control Philips Hue lights, rooms and zones from a [Kode Dot](https://docs.kode.diy/). The Dot finds your Bridge on the local network and talks to it directly over HTTPS. No IP address to type or cloud account to connect.
 
 ![Simulator screens showing the light list, brightness dial, colour wheel and white temperature slider](preview.png)
 
@@ -18,7 +18,7 @@ This independent app is provided by its developer, who is solely responsible for
 
 ## Pair a Bridge
 
-1. Set up Wi-Fi and the clock in KodeOS. Open **Light Remote** and read the first-use notice.
+1. Set up Wi-Fi and the clock in KodeOS. Open **Hue Dot** and read the first-use notice.
 2. Tap **Continue** to find nearby Bridges. If several appear, use the arrows to match the last six characters of the Bridge ID.
 3. Press the physical link button on your Bridge and tap **Pair** on the Dot.
 

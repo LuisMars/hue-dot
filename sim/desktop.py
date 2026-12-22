@@ -51,7 +51,7 @@ try:
     root = tk.Tk()
 except tk.TclError as exc:
     sys.exit(f"Cannot open the simulator window ({exc}). Run from a desktop terminal or use --smoke.")
-root.title("Light Remote   /   Simulator")
+root.title("Hue Dot   /   Simulator")
 root.resizable(False, False)
 root.configure(bg="black")
 screen = tk.Label(root, bg="black", borderwidth=0, highlightthickness=0)

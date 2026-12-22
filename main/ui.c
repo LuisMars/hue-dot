@@ -804,7 +804,7 @@ static void settings(void)
 
 static void welcome(lv_obj_t *scr)
 {
-    label(scr,"Light Remote",0,-180,310,&kui_font_title,AMBER);
+    label(scr,HUE_DOT_DISPLAY_NAME,0,-180,310,&kui_font_title,AMBER);
     label(scr,"The developer is responsible for this independent app. Signify does not provide it.",
           0,-91,334,FONT(18),MUTED);
     label(scr,"Some lighting effects can trigger migraines or seizures. Stop immediately if you feel unwell.",
@@ -899,7 +899,7 @@ void ui_tick(void)
     lv_obj_clean(scr);
     ui.number = NULL;
     if (ui.busy && ui.job.action == LOAD && ui.page == PAIRING) {
-        label(scr,"Light Remote",0,-26,342,&kui_font_title,AMBER);
+        label(scr,HUE_DOT_DISPLAY_NAME,0,-26,342,&kui_font_title,AMBER);
         label(scr,"Starting up...",0,24,300,FONT(18),MUTED);
     } else if (ui.busy && (ui.job.action == LOAD || ui.job.action == SCAN)) {
         label(scr,LV_SYMBOL_WIFI,0,-80,120,FONT(48),AMBER);

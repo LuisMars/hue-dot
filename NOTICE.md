@@ -1,6 +1,6 @@
-# Light Remote licence notices
+# Hue Dot licence notices
 
-Light Remote is distributed under [GPL-3.0-or-later](LICENSE), with the additional permission below. The project adapts the [Kode app template](https://github.com/kodediy/kode-app-template) for a local Philips Hue remote. The app code, simulator and artwork were added in December 2026.
+Hue Dot is distributed under [GPL-3.0-or-later](LICENSE), with the additional permission below. The project adapts the [Kode app template](https://github.com/kodediy/kode-app-template) for a local Philips Hue remote. The app code, simulator and artwork were added in December 2026.
 
 The build fetches the [Kode SDK](https://github.com/kodediy/kode-sdk/blob/v0.1.5/NOTICE.md) separately. Its component licences include GPL-3.0-or-later, the SIL Open Font License for the UI fonts and separate terms for STMicroelectronics code. Consult the SDK notice and individual dependency licences before distributing a compiled image.
 

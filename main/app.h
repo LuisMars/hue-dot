@@ -2,6 +2,8 @@
 #pragma once
 #include "hue.h"
 
+#define HUE_DOT_DISPLAY_NAME "Hue Dot"
+
 typedef enum { LOAD, SCAN, LINK, REFRESH, WRITE, FAVORITE, SCENES, RECALL, COLOR, ACKNOWLEDGE, FORGET } Action;
 typedef struct {
     Action action;

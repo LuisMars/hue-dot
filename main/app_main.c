@@ -4,7 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
-KODE_APP_MANIFEST("Light Remote", "tools");
+KODE_APP_MANIFEST(HUE_DOT_DISPLAY_NAME, "tools");
 
 enum { RENDER = MAX_SIG, POLL };
 
