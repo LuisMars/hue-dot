@@ -34,7 +34,7 @@ A filled power switch means on. A coloured outline shows the last reported colou
 | Dim | Drag the ring or press up or down for 5% steps. Setting a level turns the light on. |
 | Change colour | Tap **Colour** or the droplet. Drag around the wheel to select a hue and towards the centre to soften it. Tap **Apply**. |
 | Adjust white light | Open the picker and select **White**. Drag from warm to cool or choose **Warm** (about 2700 K), **Neutral** (4000 K) or **Cool** (about 6500 K). Tap **Apply white**. |
-| Recall a scene | Open a room or zone and tap **Scenes**. Create and edit scenes in the Hue app. |
+| Recall a scene | Open a room or zone and tap **Scenes**. Tap a static scene to apply it or tap the play icon for a dynamic scene. |
 | Save a favourite | Open the dial, tap the gear and choose **Add favourite**. Store up to 32 per Bridge. |
 | Update readings | Tap **Refresh** below the list or in the gear menu. Switching tabs also refreshes. Changes from other controllers are not streamed. |
 | Go back | Press the red button. In the list, press it again to cycle tabs. |
@@ -44,6 +44,19 @@ The picker shows the modes the Bridge reports for each light or group. A tunable
 On the wheel, press left or right to change hue and up or down for saturation. On the white slider, left or down warms the light and right or up cools it. The blue button applies the selection.
 
 **Trouble connecting?** Check that the Dot's clock is correct, the Bridge is reachable over IPv4 and your network allows multicast DNS. Guest Wi-Fi often isolates devices. Use **Scan again** to retry or the gear menu to change Bridges.
+
+## Scenes
+
+![Scene list, playback controls and speed adjustment on a simulated Bridge](scenes.png)
+
+The list previews up to five colours from each scene. When a scene has no palette, the Dot looks for colour, white temperature and gradient settings on the individual lights.
+
+- **Play** starts the dynamic palette. **Stop** returns to the saved still scene. This can change the colours and brightness.
+- Tap a dynamic scene’s name to see its colours and speed. **Still** applies its fixed settings. The blue button toggles playback.
+- Use **−** and **+** or the D-pad for five percentage point steps. **Save speed** or the blue button saves the setting on the Bridge for all controllers. **Cancel** or Back discards an unsaved change.
+- Reopen **Scenes** to read changes from other controllers. Create scenes in the Hue app.
+
+Playback controls appear for multicolour palettes and scenes the Bridge marks as playing or automatic. Individual bulbs may have limited support for dynamic playback. Speed controls require a speed reading.
 
 ## Privacy and unpairing
 

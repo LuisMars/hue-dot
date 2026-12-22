@@ -9,6 +9,8 @@ typedef struct {
     Target target;
     Tone tone;
     int brightness;
+    SceneCommand command;
+    int speed;
 } Job;
 
 #define MAX_BRIDGES 6

@@ -89,6 +89,8 @@ static Result preview_mock(const Bridge *b, Method method, const char *path, con
     return OK;
 }
 
+static const char *expected_scene;
+
 static Result feature_mock(const Bridge *b, Method method, const char *path, const char *body,
                            const char **response)
 {
@@ -96,11 +98,16 @@ static Result feature_mock(const Bridge *b, Method method, const char *path, con
     if (method == GET) {
         assert(!strcmp(path, RES "scene") && !body);
         *response = DATA("{\"id\":\"" BULB "\",\"group\":{\"rid\":\"" PLUG "\"},\"metadata\":{\"name\":\"Other\"}},"
-                         "{\"id\":\"" GROUP "\",\"group\":{\"rid\":\"" AREA "\"},\"metadata\":{\"name\":\"Café\"}}");
+                         "{\"id\":\"" GROUP "\",\"group\":{\"rid\":\"" AREA "\"},\"metadata\":{\"name\":\"Café\"},"
+                         "\"speed\":0.35,\"status\":{\"active\":\"dynamic_palette\"},\"palette\":{\"color\":["
+                         "{\"color\":{\"xy\":{\"x\":0.15,\"y\":0.06}}},{\"color\":{\"xy\":{\"x\":0.64,\"y\":0.33}}}]}},"
+                         "{\"id\":\"" BULB "\",\"group\":{\"rid\":\"" AREA "\"},\"metadata\":{\"name\":\"Lamp\"},"
+                         "\"actions\":[{\"action\":{\"on\":{\"on\":false},\"color_temperature\":{\"mirek\":200}}},"
+                         "{\"action\":{\"color_temperature\":{\"mirek\":370}}}]}");
     } else {
         assert(method == PUT && body);
         if (!strcmp(path, RES "scene/" GROUP)) {
-            assert(!strcmp(body,"{\"recall\":{\"action\":\"active\"}}"));
+            assert(expected_scene && !strcmp(body,expected_scene));
             *response = DATA("{\"rid\":\"" GROUP "\"}");
         } else {
             assert(!strcmp(path, RES "light/" BULB));
@@ -147,8 +154,23 @@ static Catalog api_tests(void)
     assert(c.items[2].kind == LIGHT && !strcmp(c.items[2].name,"Lámpara 2"));
     Catalog scenes = {0};
     assert(list_scenes(&b,feature_mock,&c.items[0],&scenes) == OK);
-    assert(scenes.count == 1 && !strcmp(scenes.items[0].name,"Café"));
-    assert(recall(&b,feature_mock,&scenes.items[0]) == OK);
+    assert(scenes.count == 2 && !strcmp(scenes.items[0].name,"Café"));
+    Target *scene = scenes.items;
+    assert(scene->scene.dynamic && scene->scene.playing && scene->scene.speed == 35);
+    assert(scene->scene.count == 2 && scene->scene.samples[0].hue == 240);
+    assert(!scene[1].scene.dynamic && scene[1].scene.count == 1 && scene[1].scene.samples[0].mirek == 370);
+    assert(control_scene(&b,feature_mock,&scene[1],SCENE_PLAY,0) == INVALID);
+    assert(control_scene(&b,feature_mock,scene,SCENE_SPEED,101) == INVALID);
+    expected_scene = "{\"recall\":{\"action\":\"active\"}}";
+    assert(control_scene(&b,feature_mock,scene,SCENE_RECALL,0) == OK);
+    expected_scene = "{\"recall\":{\"action\":\"dynamic_palette\"}}";
+    assert(control_scene(&b,feature_mock,scene,SCENE_PLAY,0) == OK);
+    expected_scene = "{\"recall\":{\"action\":\"static\"}}";
+    assert(control_scene(&b,feature_mock,scene,SCENE_STATIC,0) == OK);
+    expected_scene = "{\"speed\":0.05}";
+    assert(control_scene(&b,feature_mock,scene,SCENE_SPEED,5) == OK);
+    expected_scene = "{\"speed\":1.00}";
+    assert(control_scene(&b,feature_mock,scene,SCENE_SPEED,100) == OK);
     free(scenes.items);
     assert(c.items[1].white && c.items[1].tone.mirek == 370);
     Tone read = c.items[2].tone;
@@ -333,15 +355,40 @@ int main(int argc, char **argv)
         strcpy(scenes.items[i].rid,GROUP);
         snprintf(scenes.items[i].name,sizeof scenes.items[i].name,"Escena %d",i+1);
     }
+    scenes.items[0].scene=(SceneInfo){.dynamic=true,.speed=35,.count=2,.samples={{240,80,0},{25,95,0}}};
     ui_answer((Answer){.paired=true,.catalog=scenes});
     capture(dir,"scenes");
+    tap(341,153);
+    assert(last.action == RECALL && last.command == SCENE_PLAY);
+    ui_answer((Answer){.paired=true});
+    capture(dir,"playing");
+    int scene_jobs = jobs;
+    tap(155,153);
+    tap(332,245);
+    capture(dir,"pending_speed");
+    assert(jobs == scene_jobs);
+    tap(205,428); // cancel speed change
+    assert(jobs == scene_jobs);
+    ui_key(BRIGHTER);
+    capture(NULL,"");
+    tap(205,335);
+    assert(last.action == RECALL && last.command == SCENE_SPEED && last.speed == 40);
+    ui_answer((Answer){.paired=true});
+    capture(dir,"speed_saved");
+    tap(205,428);
+    assert(last.action == RECALL && last.command == SCENE_STATIC);
+    ui_answer((Answer){.paired=true});
+    capture(dir,"stopped");
+    ui_key(BACK);
+    capture(NULL,"");
     tap(359,463); // outer edge of the next page arrow
     capture(dir,"last_scene");
     tap(48,463); // outer edge of the previous page arrow
     capture(NULL,"");
     ui_key(NEXT);
+    ui_key(DARKER);
     ui_key(POWER);
-    assert(last.action == RECALL && !strcmp(last.target.name,"Escena 5"));
+    assert(last.command == SCENE_RECALL && last.action == RECALL && !strcmp(last.target.name,"Escena 5"));
     ui_answer((Answer){.paired=true});
     assert(last.action == REFRESH);
     Catalog refreshed = {.items=malloc(sizeof(Target)*4),.count=4};

@@ -4,6 +4,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+enum { SCENE_SAMPLES = 5 };
+typedef enum { SCENE_RECALL, SCENE_PLAY, SCENE_STATIC, SCENE_SPEED } SceneCommand;
+typedef struct {
+    Tone samples[SCENE_SAMPLES];
+    int count, speed; // percent, -1 if unavailable
+    bool dynamic, playing, active;
+} SceneInfo;
+
 typedef enum { ZONE, ROOM, LIGHT, KIND_COUNT } Kind;
 typedef struct {
     char ip[16], id[17], key[81];
@@ -21,6 +29,7 @@ typedef struct {
     bool mixed;
     Tone second;  // A second representative colour for mixed rooms and zones
     Gamut gamut;
+    SceneInfo scene;
 } Target;
 
 typedef struct {
@@ -47,5 +56,5 @@ void include_preview(Target *group, const Target *lamp);
 Result discover(const Bridge *b, Request request, Catalog *out);
 Result change(const Bridge *b, Request request, const Target *target, int brightness);
 Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog *out);
-Result recall(const Bridge *b, Request request, const Target *scene);
+Result control_scene(const Bridge *b, Request request, const Target *scene, SceneCommand command, int speed);
 Result set_color(const Bridge *b, Request request, const Target *t, Tone tone);

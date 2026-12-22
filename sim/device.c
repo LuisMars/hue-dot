@@ -23,6 +23,15 @@ static Target lamps[] = {
     {LIGHT, "7", "Desk", false, 40, .white=true, .tone={.mirek=250}},
     {LIGHT, "8", "Smart plug", false, .brightness=-1, .tone={.hue=-1}},
 };
+static const SceneInfo palettes[] = {
+    {.dynamic=true,.speed=35,.count=5,.samples={{258,74,0},{212,92,0},{180,87,0},{151,75,0},{88,53,0}}},
+    {.count=1,.samples={{.mirek=235}}},
+    {.count=1,.samples={{.mirek=333}}},
+    {.dynamic=true,.speed=20,.count=4,.samples={{320,72,0},{4,65,0},{27,90,0},{47,84,0}}},
+    {.count=2,.samples={{.mirek=390},{.mirek=440}}},
+};
+static int saved_speed[4][5], active_scene[4];
+static bool playing[4];
 static const unsigned members[] = {3,12,3,12,1,2,4,8};
 
 void submit(Job next)
@@ -62,16 +71,33 @@ static Answer simulate(void)
             strcpy(scene->name,names[j]);
             strcpy(scene->rid,job.target.rid);
             scene->brightness = 20 + j*15;
+            int group = atoi(job.target.rid)-1;
+            scene->scene = palettes[j];
+            scene->scene.speed = saved_speed[group][j];
+            scene->scene.active = active_scene[group] == j+1;
+            scene->scene.playing = scene->scene.active && playing[group];
         }
         return a;
     }
     if (job.action == WRITE || job.action == RECALL || job.action == COLOR) {
-        if (job.action == RECALL) job.brightness = job.target.brightness;
+        if (job.action == RECALL) {
+            int g = atoi(job.target.rid)-1;
+            int slot = (job.target.brightness-20)/15;
+            if (job.command == SCENE_SPEED) {
+                saved_speed[g][slot] = job.speed;
+                return a;
+            }
+            active_scene[g] = slot+1;
+            playing[g] = job.command == SCENE_PLAY;
+            job.brightness = job.target.brightness;
+        }
         if (job.action == COLOR) job.target.on = false;
         int i = atoi(job.target.rid)-1;
         for (int k = 4; k < 8; ++k) {
             if (!(members[i] & members[k])) continue;
             if (job.action == COLOR) lamps[k].tone = job.tone;
+            if (job.action == RECALL && lamps[k].color)
+                lamps[k].tone = job.target.scene.samples[(k-4)%job.target.scene.count];
             lamps[k].on = job.brightness > 0 || !job.target.on;
             if (job.brightness > 0 && lamps[k].brightness >= 0)
                 lamps[k].brightness = job.brightness;
@@ -125,6 +151,8 @@ static void read_touch(lv_indev_t *dev, lv_indev_data_t *data)
 void device_start(int pairing)
 {
     setup = notice = pairing;
+    for (int g=0; g<4; ++g)
+        for (int j=0; j<5; ++j) saved_speed[g][j] = palettes[j].speed;
     for (size_t i=0; i<sizeof lamps / sizeof lamps[0]; ++i) {
         lamps[i].coolest = 153;
         lamps[i].warmest = 500;

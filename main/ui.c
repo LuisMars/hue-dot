@@ -18,10 +18,10 @@ LV_FONT_DECLARE(kui_font_name)
 #define ERROR 0xff9078
 #define FONT(size) (&lv_font_montserrat_##size)
 
-enum Page { PAIRING, CONTROL, PROBLEM, OVERVIEW, SCENE_LIST, SETTINGS, PALETTE, WELCOME, CONFIRM_FORGET };
+enum Page { PAIRING, CONTROL, PROBLEM, OVERVIEW, SCENE_LIST, SCENE_DETAIL, SETTINGS, PALETTE, WELCOME, CONFIRM_FORGET };
 enum Tap { TAB = 10, SEARCH = 20, GO, SYNC, CANCEL, SHOW_LIST, OPTIONS, SHOW_COLOR, SHOW_SCENES, PIN, ASK_FORGET, REMOVE,
-           SHOW_WHITE, ROW = 40, WHITE_PRESET = 50 };
-enum { ROWS = 4, FAVS = KIND_COUNT };
+           SHOW_WHITE, STILL, SAVE_SPEED, RESET_SPEED, ROW = 40, WHITE_PRESET = 50 };
+enum { ROWS = 4, SCENE_ROWS = 3, FAVS = KIND_COUNT };
 static const char *const titles[] = {"Zones", "Rooms", "Lights", "Favs"};
 static const char *const messages[] = {
     [NOT_FOUND]="No Bridge found. Check that both devices are on the same network.", [OFFLINE]="Join Wi-Fi in KodeOS first",
@@ -35,7 +35,8 @@ static const char *const messages[] = {
 static struct {
     enum Page page, previous;
     Catalog catalog, scenes;
-    int filter, scene, temperature;
+    int filter, scene, temperature, speed;
+    bool scene_changed;
     bool white_mode;
     Tone wheel;
     int index;
@@ -106,23 +107,51 @@ static void show_level(int value)
     if (ui.number) lv_label_set_text_fmt(ui.number, "%d%%", value);
 }
 
+static void send_scene(SceneCommand command)
+{
+    start((Job){.action=RECALL,.target=ui.scenes.items[ui.scene],.command=command,.speed=ui.speed});
+}
+
+static void scene_input(int tap)
+{
+    const SceneInfo *info = &ui.scenes.items[ui.scene].scene;
+    if (tap == BACK || tap == CANCEL) ui.page = SCENE_LIST;
+    else if (tap == RESET_SPEED) ui.speed = info->speed;
+    else if (tap == STILL) send_scene(SCENE_STATIC);
+    else if (tap == POWER && ui.speed != info->speed) send_scene(SCENE_SPEED);
+    else if (tap == GO || tap == POWER)
+        send_scene(info->playing ? SCENE_STATIC : SCENE_PLAY);
+    else if (ui.speed >= 0) {
+        if (tap == SAVE_SPEED && ui.speed != info->speed) send_scene(SCENE_SPEED);
+        else if (tap == PREV || tap == DARKER) ui.speed = ui.speed >= 5 ? ui.speed-5 : 0;
+        else if (tap == NEXT || tap == BRIGHTER) ui.speed = ui.speed <= 95 ? ui.speed+5 : 100;
+    }
+    ui.dirty = true;
+}
+
 static void browse(int tap)
 {
     bool scenes = ui.page == SCENE_LIST;
     int count = scenes ? ui.scenes.count : total();
     if (!count) return;
     int pos = scenes ? ui.scene : position(ui.index);
-    int base = pos / ROWS * ROWS;
+    int rows = scenes ? SCENE_ROWS : ROWS;
+    int base = pos / rows * rows;
     if (tap == PREV || tap == NEXT) {
-        int pages = (count + ROWS - 1) / ROWS;
-        pos = ((pos / ROWS + (tap == NEXT ? 1 : -1) + pages) % pages) * ROWS;
+        int pages = (count + rows - 1) / rows;
+        pos = ((pos / rows + (tap == NEXT ? 1 : -1) + pages) % pages) * rows;
     } else if (tap == BRIGHTER || tap == DARKER) {
         pos = (pos + count + (tap == DARKER ? 1 : -1)) % count;
     } else if (tap == POWER || (tap >= ROW && tap < ROW + 2 * ROWS)) {
         if (tap != POWER) pos = base + (tap - ROW) % ROWS;
         if (pos >= count) return;
         if (scenes) {
-            start((Job){.action=RECALL, .target=ui.scenes.items[pos]});
+            ui.scene = pos;
+            const SceneInfo *info = &ui.scenes.items[pos].scene;
+            ui.speed = info->speed;
+            if (!info->dynamic) send_scene(SCENE_RECALL);
+            else if (tap >= ROW + ROWS) send_scene(info->playing ? SCENE_STATIC : SCENE_PLAY);
+            else ui.page = SCENE_DETAIL;
             return;
         }
         ui.index = nth(ui.filter, pos);
@@ -194,8 +223,11 @@ static void interact(int tap)
         start((Job){.action=SCAN});
     } else if (tap == SYNC) {
         start((Job){.action=REFRESH});
+    } else if (ui.page == SCENE_DETAIL) {
+        scene_input(tap);
     } else if (ui.page == PALETTE || ui.page == SCENE_LIST || ui.page == SETTINGS) {
         if (tap == BACK || tap == CANCEL) {
+            if (ui.page == SCENE_LIST && ui.scene_changed) start((Job){.action=REFRESH});
             ui.page = CONTROL;
         } else if (ui.page == SETTINGS) {
             if (tap == PIN || tap == POWER) start((Job){.action=FAVORITE, .target=*current()});
@@ -278,7 +310,19 @@ void ui_answer(Answer a)
         free(ui.scenes.items);
         ui.scenes = a.catalog;
         ui.scene = 0;
+        ui.scene_changed = false;
         ui.page = SCENE_LIST;
+    } else if (ui.job.action == RECALL && ui.job.command != SCENE_RECALL) {
+        SceneInfo *info = &ui.scenes.items[ui.scene].scene;
+        if (ui.job.command == SCENE_SPEED) info->speed = ui.job.speed;
+        else {
+            for (int i=0; i<ui.scenes.count; ++i) {
+                SceneInfo *other = &ui.scenes.items[i].scene;
+                other->active = i == ui.scene;
+                other->playing = other->active && ui.job.command == SCENE_PLAY;
+            }
+            ui.scene_changed = true;
+        }
     } else if (ui.job.action == FAVORITE) {
         current()->favorite = !current()->favorite;
         if (!matches(ui.index, ui.filter)) ui.filter = current()->kind;
@@ -583,6 +627,11 @@ static void style_power(lv_obj_t *button, const Target *t, bool on, int border)
     }
 }
 
+static lv_color_t sample_color(Tone tone)
+{
+    return tone.mirek ? white_preview(tone.mirek) : lv_color_hsv_to_rgb(tone.hue,tone.saturation,100);
+}
+
 static void sample_dot(lv_obj_t *card, lv_obj_t *caption, Tone tone, int offset)
 {
     lv_obj_t *dot = lv_obj_create(card);
@@ -591,9 +640,7 @@ static void sample_dot(lv_obj_t *card, lv_obj_t *caption, Tone tone, int offset)
     lv_obj_set_scrollable(dot,false);
     lv_obj_set_size(dot,18,18);
     lv_obj_set_style_radius(dot,LV_RADIUS_CIRCLE,0);
-    lv_color_t color = tone.mirek ? white_preview(tone.mirek) :
-                       lv_color_hsv_to_rgb(tone.hue,tone.saturation,100);
-    lv_obj_set_style_bg_color(dot,color,0);
+    lv_obj_set_style_bg_color(dot,sample_color(tone),0);
     lv_obj_set_style_bg_opa(dot,LV_OPA_COVER,0);
     lv_obj_set_style_border_width(dot,1,0);
     lv_obj_set_style_border_color(dot,lv_color_hex(WHITE),0);
@@ -621,35 +668,105 @@ static void list_status(lv_obj_t *card, const Target *t)
     if (t->mixed) sample_dot(card,caption,t->second,0);
 }
 
+static void scene_header(lv_obj_t *scr, const char *title, const char *subtitle)
+{
+    button(LV_SYMBOL_LEFT,CANCEL,-132,-189,80,80,FONT(32),PANEL,WHITE);
+    lv_obj_t *name = label(scr,title,40,-201,240,&kui_font_name,WHITE);
+    lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
+    name = label(scr,subtitle,40,-169,246,FONT(18),MUTED);
+    lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
+}
+
+static void scene_row(lv_obj_t *card, const SceneInfo *s, int row, int y)
+{
+    const char *status = s->playing ? "Playing" : s->active ? "Active" : "Static";
+    char speed[32];
+    if (s->dynamic && !s->playing) status = s->active ? "Still" : "Dynamic";
+    if (s->dynamic && s->speed >= 0) {
+        snprintf(speed,sizeof speed,"%s  %d%%",status,s->speed);
+        status = speed;
+    }
+    int offset = s->count ? 13 + (s->count-1)*8 : 0;
+    lv_obj_t *caption = label(card,status,offset,18,LV_SIZE_CONTENT,FONT(18),s->active ? AMBER : MUTED);
+    for (int i=0; i<s->count; ++i) sample_dot(card,caption,s->samples[i],(i+1-s->count)*16);
+    if (s->dynamic) {
+        lv_obj_t *toggle = button(s->playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY,
+                                  ROW+ROWS+row,136,y,88,84,FONT(32),
+                                  s->playing ? AMBER : PANEL,s->playing ? INK : WHITE);
+        lv_obj_set_ext_click_area(toggle,2);
+    }
+}
+
+static void scene_detail(lv_obj_t *scr)
+{
+    const Target *t = &ui.scenes.items[ui.scene];
+    const SceneInfo *s = &t->scene;
+    scene_header(scr,t->name,current()->name);
+    for (int i=0; i<s->count; ++i) {
+        Tone tone = s->samples[i];
+        lv_obj_t *dot = lv_obj_create(scr);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_clickable(dot,false);
+        lv_obj_set_scrollable(dot,false);
+        lv_obj_set_size(dot,48,48);
+        lv_obj_set_style_radius(dot,LV_RADIUS_CIRCLE,0);
+        lv_obj_set_style_bg_opa(dot,LV_OPA_COVER,0);
+        lv_obj_set_style_bg_color(dot,sample_color(tone),0);
+        lv_obj_align(dot,LV_ALIGN_CENTER,(2*i+1-s->count)*28,-116);
+    }
+    label(scr,s->playing ? "Playing" : s->active ? "Still" : "Dynamic scene",
+          0,-70,320,FONT(18),s->playing ? AMBER : MUTED);
+    if (s->speed >= 0) {
+        button(LV_SYMBOL_MINUS,PREV,-130,-6,96,88,FONT(32),PANEL,WHITE);
+        button(LV_SYMBOL_PLUS,NEXT,130,-6,96,88,FONT(32),PANEL,WHITE);
+        label(scr,"Speed",0,-28,140,FONT(18),MUTED);
+        char value[12];
+        snprintf(value,sizeof value,"%d%%",ui.speed);
+        label(scr,value,0,9,154,&kui_font_title,WHITE);
+        if (ui.speed != s->speed)
+            bottom("Save speed",SAVE_SPEED,0,84,290,80,FONT(24),PANEL,AMBER);
+        else label(scr,"Saved on Bridge",0,84,340,FONT(18),MUTED);
+    } else label(scr,"Speed unavailable",0,0,340,FONT(24),MUTED);
+    if (ui.busy) label(scr,"Updating...",0,177,280,FONT(24),WHITE);
+    else if (s->speed != ui.speed) bottom("Cancel",RESET_SPEED,0,177,278,84,FONT(24),PANEL,WHITE);
+    else if (s->playing) bottom(LV_SYMBOL_STOP "  Stop",GO,0,177,278,84,FONT(24),AMBER,INK);
+    else {
+        bottom("Still",STILL,-78,177,144,84,FONT(24),PANEL,WHITE);
+        bottom(LV_SYMBOL_PLAY "  Play",GO,78,177,144,84,FONT(24),AMBER,INK);
+    }
+}
+
 static void list_page(lv_obj_t *scr)
 {
     bool scenes = ui.page == SCENE_LIST;
     int n = scenes ? ui.scenes.count : total();
     int selected = scenes ? ui.scene : position(ui.index);
-    int base = selected / ROWS * ROWS;
-    if (scenes) heading("Scenes");
+    int rows = scenes ? SCENE_ROWS : ROWS;
+    int base = selected / rows * rows;
+    if (scenes) scene_header(scr,"Scenes",current()->name);
     else tabs();
     if (!n) {
         label(scr,"No saved scenes",0,0,350,FONT(24),WHITE);
         label(scr,"Add one in the Hue app.",0,46,340,FONT(18),MUTED);
         return;
     }
-    for (int row = 0; row < ROWS && base + row < n; ++row) {
+    for (int row = 0; row < rows && base + row < n; ++row) {
         int pos = base + row;
         const Target *t = scenes ? &ui.scenes.items[pos] : &ui.catalog.items[nth(ui.filter,pos)];
-        int y = scenes ? -76 + row*60 : -121 + row*73;
+        bool full = scenes && !t->scene.dynamic;
+        int y = scenes ? -98 + row*92 : -121 + row*73;
         unsigned bg = selected == pos ? 0x343e48 : PANEL;
-        lv_obj_t *card = button("",ROW+row,scenes ? 0 : -48,y,scenes ? 344 : 270,
-                                scenes ? 56 : 68,FONT(18),bg,WHITE);
+        lv_obj_t *card = button("",ROW+row,full ? 0 : -48,y,full ? 360 : 270,
+                                scenes ? 84 : 68,FONT(18),bg,WHITE);
         lv_obj_set_ext_click_area(card,2);
         if (pos == selected && n > 1) {
             lv_obj_set_style_outline_width(card,2,0);
             lv_obj_set_style_outline_color(card,lv_color_hex(MUTED),0);
         }
-        lv_obj_t *name = label(card,t->name,0,scenes ? 0 : -11,scenes ? 308 : 248,
+        lv_obj_t *name = label(card,t->name,0,scenes ? -14 : -11,full ? 330 : 248,
                                &kui_font_name,WHITE);
         lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
-        if (scenes) continue;
+        if (scenes) { scene_row(card,&t->scene,row,y); continue; }
         list_status(card,t);
         unsigned accent = accent_for(t->tone);
         lv_obj_t *toggle = button(LV_SYMBOL_POWER,ROW+ROWS+row,139,y,88,68,FONT(32),
@@ -657,7 +774,7 @@ static void list_page(lv_obj_t *scr)
         style_power(toggle,t,t->on,3);
         lv_obj_set_ext_click_area(toggle,2);
     }
-    int pages = (n+ROWS-1)/ROWS;
+    int pages = (n+rows-1)/rows;
     if (pages > 1) {
         bottom(LV_SYMBOL_LEFT,PREV,-116,180,100,82,FONT(32),PANEL,WHITE);
         bottom(LV_SYMBOL_RIGHT,NEXT,116,180,100,82,FONT(32),PANEL,WHITE);
@@ -665,7 +782,7 @@ static void list_page(lv_obj_t *scr)
     char progress[36];
     if (ui.busy) strcpy(progress,"Updating...");
     else if (pages > 1) snprintf(progress,sizeof progress,"%s%d / %d",
-                                 scenes ? "" : LV_SYMBOL_REFRESH "  ",base/ROWS+1,pages);
+                                 scenes ? "" : LV_SYMBOL_REFRESH "  ",base/rows+1,pages);
     else strcpy(progress, scenes ? "Back" : LV_SYMBOL_REFRESH "  Refresh");
     if (scenes && pages > 1) {
         // The page counter is a readout. Use the back arrow to leave scenes.
@@ -790,6 +907,7 @@ void ui_tick(void)
         label(scr,"Searching your local network...",0,62,370,FONT(18),MUTED);
     } else if (ui.page == CONTROL) control_page(scr);
     else if (ui.page == OVERVIEW || ui.page == SCENE_LIST) list_page(scr);
+    else if (ui.page == SCENE_DETAIL) scene_detail(scr);
     else if (ui.page == PALETTE) palette(scr);
     else if (ui.page == SETTINGS) settings();
     else if (ui.page == WELCOME) welcome(scr);

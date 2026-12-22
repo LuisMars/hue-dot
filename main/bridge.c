@@ -277,7 +277,7 @@ static Result execute(Job job, Answer *a)
     }
     if (job.action == COLOR) return set_color(&bridge, request, &job.target, job.tone);
     if (job.action == SCENES) return list_scenes(&bridge, request, &job.target, &a->catalog);
-    if (job.action == RECALL) return recall(&bridge, request, &job.target);
+    if (job.action == RECALL) return control_scene(&bridge, request, &job.target, job.command, job.speed);
     if (job.action == WRITE)
         return change(&bridge, request, &job.target, job.brightness);
 

@@ -318,6 +318,43 @@ Result set_color(const Bridge *b, Request request, const Target *t, Tone tone)
     return put(b, request, path, body, t->rid);
 }
 
+static void add_swatch(SceneInfo *info, const cJSON *entry)
+{
+    if (info->count >= SCENE_SAMPLES) return;
+    double m = cJSON_GetNumberValue(field(field(entry,"color_temperature"),"mirek"));
+    Tone tone = from_xy(point(field(field(entry,"color"),"xy")));
+    if (m >= 1 && m <= 1000) tone = (Tone){.mirek=(int)m};
+    if (!tone.mirek && tone.hue < 0) return;
+    for (int i=0; i<info->count; ++i) {
+        Tone prev = info->samples[i];
+        if (tone.hue == prev.hue && tone.saturation == prev.saturation && tone.mirek == prev.mirek)
+            return;
+    }
+    info->samples[info->count++] = tone;
+}
+
+static void scene_info(SceneInfo *info, const cJSON *item)
+{
+    const cJSON *palette = field(item,"palette"), *entry;
+    const char *state = str(field(item,"status"),"active");
+    info->playing = state && !strcmp(state,"dynamic_palette");
+    info->active = info->playing || (state && !strcmp(state,"static"));
+    double speed = cJSON_GetNumberValue(field(item,"speed"));
+    info->speed = speed >= 0 && speed <= 1 ? (int)(100*speed+.5) : -1;
+    cJSON_ArrayForEach(entry,field(palette,"color")) add_swatch(info,entry);
+    info->dynamic = info->count >= 2 || info->playing || cJSON_IsTrue(field(item,"auto_dynamic"));
+    cJSON_ArrayForEach(entry,field(palette,"color_temperature")) add_swatch(info,entry);
+    if (info->count) return;
+    // A hand-made static scene may only have per-light actions.
+    cJSON_ArrayForEach(entry,field(item,"actions")) {
+        const cJSON *action = field(entry,"action"), *sample;
+        if (cJSON_IsFalse(field(field(action,"on"),"on"))) continue;
+        add_swatch(info,action);
+        cJSON_ArrayForEach(sample,field(field(action,"gradient"),"points"))
+            add_swatch(info,sample);
+    }
+}
+
 Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog *out)
 {
     if (!uuid(area->area) || area->kind == LIGHT) return INVALID;
@@ -337,6 +374,7 @@ Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog
             Target *scene = &next.items[next.count++];
             strcpy(scene->rid, id);
             copy_name(scene, name);
+            scene_info(&scene->scene,item);
         }
     }
     cJSON_Delete(root);
@@ -346,10 +384,23 @@ Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog
     return OK;
 }
 
-Result recall(const Bridge *b, Request request, const Target *scene)
+Result control_scene(const Bridge *b, Request request, const Target *scene, SceneCommand command, int speed)
 {
-    if (!uuid(scene->rid)) return INVALID;
-    char path[96];
+    if (!uuid(scene->rid) || (command != SCENE_RECALL && !scene->scene.dynamic)) return INVALID;
+    char path[96], body[64];
     snprintf(path, sizeof path, API "scene/%s", scene->rid);
-    return put(b, request, path, "{\"recall\":{\"action\":\"active\"}}", scene->rid);
+    if (command == SCENE_SPEED) {
+        if (speed < 0 || speed > 100 || scene->scene.speed < 0) return INVALID;
+        snprintf(body,sizeof body,"{\"speed\":%d.%02d}",speed/100,speed%100);
+    } else {
+        const char *action;
+        switch (command) {
+            case SCENE_RECALL: action = "active"; break;
+            case SCENE_PLAY: action = "dynamic_palette"; break;
+            case SCENE_STATIC: action = "static"; break;
+            default: return INVALID;
+        }
+        snprintf(body,sizeof body,"{\"recall\":{\"action\":\"%s\"}}",action);
+    }
+    return put(b,request,path,body,scene->rid);
 }
