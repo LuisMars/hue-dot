@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>Hue Dot</title>
+  <rect width="128" height="128" fill="#202447"/>
+  <g fill="none" stroke-width="10" stroke-linecap="round">
+    <path d="M37 101.24A46 46 0 1 1 91 101.24" stroke="#525685"/>
+    <path d="M37 101.24A46 46 0 0 1 21.76 45.77" stroke="#24d8cd"/>
+    <path d="M21.76 45.77A46 46 0 0 1 64 18" stroke="#887dff"/>
+    <path d="M64 18A46 46 0 0 1 104.7 42.6" stroke="#ff6385"/>
+  </g>
+  <circle cx="104.7" cy="42.6" r="9" fill="#fffaf0"/>
+  <path d="M52 87C52 76 37 74 37 56a27 27 0 0 1 54 0C91 74 76 76 76 87Z" fill="#ffc653"/>
+  <path d="M42 56a22 22 0 0 1 40-12C72 37 52 41 48 59Q42 63 42 56" fill="#ffed9b"/>
+  <path d="M54 59l10 10 10-10M64 69v18" stroke="#202447" stroke-width="6" stroke-linecap="round" fill="none"/>
+  <rect x="52" y="92" width="24" height="7" rx="3.5" fill="#fffaf0"/>
+  <rect x="56" y="103" width="16" height="7" rx="3.5" fill="#fffaf0"/>
+</svg>

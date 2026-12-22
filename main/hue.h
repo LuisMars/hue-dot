@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef enum { ZONE, ROOM, LIGHT, KIND_COUNT } Kind;
+typedef enum { RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE, WARM, NEUTRAL, COOL, PRESETS } Preset;
+
+typedef struct {
+    char ip[16], id[17], key[81];
+} Bridge;
+
+typedef struct {
+    Kind kind;
+    char rid[37], name[97];
+    bool on;
+    int brightness;  // -1 when the resource has no dimmer
+    char area[37];  // scene owner, distinct from the grouped_light service
+    bool color, white, favorite;
+    int coolest, warmest;
+    Preset shade;  // nearest preset, PRESETS if unknown
+} Target;
+
+typedef struct {
+    Target *items;
+    int count;
+} Catalog;
+
+typedef enum {
+    OK, NOT_FOUND, OFFLINE, UNREACHABLE, INVALID, PRESS_LINK, UNAUTHORIZED,
+    REJECTED, EMPTY, NO_MEMORY, STORAGE, CLOCK_UNSET, FAVORITES_FULL
+} Result;
+
+typedef enum { GET, POST, PUT } Method;
+// Response lives until the next request. Only authenticated calls get a key.
+typedef Result (*Request)(const Bridge *, Method, const char *path, const char *body,
+                          const char **response);
+
+bool valid_id(const char *s);
+bool valid_ip(const char *s);
+bool valid_bridge(const Bridge *b);
+Result identify(Bridge *b, Request request);
+Result pair(Bridge *b, Request request);
+Result discover(const Bridge *b, Request request, Catalog *out);
+Result change(const Bridge *b, Request request, const Target *target, int brightness);
+Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog *out);
+Result recall(const Bridge *b, Request request, const Target *scene);
+Result set_color(const Bridge *b, Request request, const Target *t, Preset preset);

@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app.h"
+#include "lvgl.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The SDK's Outfit title face covers Latin-1. The simulator links the same face.
+LV_FONT_DECLARE(kui_font_title)
+LV_FONT_DECLARE(kui_font_name)
+
+#define INK 0x101419
+#define PANEL 0x242b32
+#define WHITE 0xf7f7f2
+#define MUTED 0xadb9c2
+#define AMBER 0xffc653
+#define ERROR 0xff9078
+#define FONT(size) (&lv_font_montserrat_##size)
+
+enum Page { PAIRING, CONTROL, PROBLEM, OVERVIEW, SCENE_LIST, SETTINGS, PALETTE, WELCOME, CONFIRM_FORGET };
+enum Tap { TAB = 10, SEARCH = 20, GO, SYNC, CANCEL, SHOW_LIST, OPTIONS, SHOW_COLOR, SHOW_SCENES, PIN, ASK_FORGET, REMOVE,
+           ROW = 40, SWATCH = 50 };
+enum { ROWS = 4, FAVS = KIND_COUNT };
+static const char *const titles[] = {"Zones", "Rooms", "Lights", "Favs"};
+static const char *const messages[] = {
+    [NOT_FOUND]="No Bridge found. Check that both devices are on the same network.", [OFFLINE]="Join Wi-Fi in KodeOS first",
+    [UNREACHABLE]="Check the Bridge, Wi-Fi and the Dot's clock.",
+    [INVALID]="Unexpected Bridge response", [PRESS_LINK]="Press the Bridge button first",
+    [UNAUTHORIZED]="Access revoked. Pair again.", [REJECTED]="Bridge declined the request",
+    [EMPTY]="No controllable lights found", [NO_MEMORY]="Response too large",
+    [STORAGE]="Could not save settings", [CLOCK_UNSET]="Set the time in KodeOS first",
+    [FAVORITES_FULL]="Remove a favourite first (32 maximum)"
+};
+static struct {
+    enum Page page, previous;
+    Catalog catalog, scenes;
+    int filter, scene, swatch;
+    int index;
+    char ids[MAX_BRIDGES][17];
+    int count, choice;
+    bool busy, dirty, paired;
+    Job job;
+    Result error;
+    lv_obj_t *number;
+    int pending;
+    uint32_t last_step;
+} ui;
+
+static Target *current(void) { return &ui.catalog.items[ui.index]; }
+
+static void start(Job job)
+{
+    ui.job = job;
+    ui.busy = ui.dirty = true;
+    ui.error = OK;
+    ui.pending = 0;
+    submit(job);
+}
+
+static bool matches(int i, int filter)
+{
+    const Target *t = &ui.catalog.items[i];
+    return filter == FAVS ? t->favorite : (int)t->kind == filter;
+}
+
+static int nth(int filter, int n)
+{
+    for (int i = 0; i < ui.catalog.count; ++i)
+        if (matches(i, filter) && n-- == 0) return i;
+    return -1;
+}
+
+static int position(int end)
+{
+    int n = 0;
+    for (int i = 0; i < end; ++i) n += matches(i, ui.filter);
+    return n;
+}
+
+static int total(void) { return position(ui.catalog.count); }
+
+static void select_tab(int filter)
+{
+    int first = nth(filter, 0);
+    if (first < 0) return;
+    bool changed = filter != ui.filter;
+    if (changed) ui.index = first;
+    ui.filter = filter;
+    ui.page = total() > 1 ? OVERVIEW : CONTROL;
+    if (changed) start((Job){.action=REFRESH});
+    ui.dirty = true;
+}
+
+static void navigate(int direction)
+{
+    int n = total();
+    ui.index = nth(ui.filter, (position(ui.index) + direction + n) % n);
+    ui.dirty = true;
+}
+
+static void show_level(int value)
+{
+    if (ui.number) lv_label_set_text_fmt(ui.number, "%d%%", value);
+}
+
+static void browse(int tap)
+{
+    bool scenes = ui.page == SCENE_LIST;
+    int count = scenes ? ui.scenes.count : total();
+    if (!count) return;
+    int pos = scenes ? ui.scene : position(ui.index);
+    int base = pos / ROWS * ROWS;
+    if (tap == PREV || tap == NEXT) {
+        int pages = (count + ROWS - 1) / ROWS;
+        pos = ((pos / ROWS + (tap == NEXT ? 1 : -1) + pages) % pages) * ROWS;
+    } else if (tap == BRIGHTER || tap == DARKER) {
+        pos = (pos + count + (tap == DARKER ? 1 : -1)) % count;
+    } else if (tap == POWER || (tap >= ROW && tap < ROW + 2 * ROWS)) {
+        if (tap != POWER) pos = base + (tap - ROW) % ROWS;
+        if (pos >= count) return;
+        if (scenes) {
+            start((Job){.action=RECALL, .target=ui.scenes.items[pos]});
+            return;
+        }
+        ui.index = nth(ui.filter, pos);
+        if (tap >= ROW + ROWS)
+            start((Job){.action=WRITE, .target=*current(), .brightness=-1});
+        else ui.page = CONTROL;
+    } else return;
+    if (scenes) ui.scene = pos;
+    else ui.index = nth(ui.filter, pos);
+    ui.dirty = true;
+}
+
+static void interact(int tap)
+{
+    if (ui.busy || ui.pending) return;
+    if (ui.page == WELCOME) {
+        if (tap == GO || tap == POWER) start((Job){.action=ACKNOWLEDGE});
+    } else if (ui.page == CONFIRM_FORGET) {
+        if (tap == REMOVE) start((Job){.action=FORGET});
+        if (tap == CANCEL || tap == BACK) {
+            ui.page = ui.previous;
+            ui.dirty = true;
+        }
+    } else if (tap == ASK_FORGET) {
+        ui.previous = ui.page;
+        ui.page = CONFIRM_FORGET;
+        ui.dirty = true;
+    } else if (tap == SEARCH) {
+        start((Job){.action=SCAN});
+    } else if (tap == SYNC) {
+        start((Job){.action=REFRESH});
+    } else if (ui.page == PALETTE || ui.page == SCENE_LIST || ui.page == SETTINGS) {
+        if (tap == BACK || tap == CANCEL) {
+            ui.page = CONTROL;
+        } else if (ui.page == SETTINGS) {
+            if (tap == PIN || tap == POWER) start((Job){.action=FAVORITE, .target=*current()});
+        } else if (ui.page == SCENE_LIST) {
+            browse(tap);
+        } else {
+            int first = current()->color ? 0 : WARM;
+            int n = (current()->white ? PRESETS : WARM) - first;
+            if (tap == PREV || tap == NEXT || tap == BRIGHTER || tap == DARKER) {
+                int step = tap == NEXT ? 1 : tap == PREV ? -1 : tap == BRIGHTER ? -3 : 3;
+                ui.swatch = first + (ui.swatch - first + step + n) % n;
+            } else if (tap == POWER || (tap >= SWATCH && tap < SWATCH + PRESETS)) {
+                if (tap != POWER) ui.swatch = tap - SWATCH;
+                start((Job){.action=COLOR, .target=*current(), .choice=ui.swatch});
+            }
+        }
+        ui.dirty = true;
+    } else if (ui.page == CONTROL || ui.page == OVERVIEW) {
+        if (tap >= TAB && tap <= TAB + FAVS) {
+            select_tab(tap - TAB);
+        } else if (tap == BACK) {
+            if (ui.page == CONTROL) ui.page = OVERVIEW;
+            else for (int i = 1; i <= FAVS + 1; ++i) {
+                int next = (ui.filter + i) % (FAVS + 1);
+                if (nth(next, 0) >= 0) { select_tab(next); break; }
+            }
+        } else if (ui.page == OVERVIEW) {
+            browse(tap);
+        } else if (tap == PREV || tap == NEXT) navigate(tap == NEXT ? 1 : -1);
+        else if (tap == POWER) start((Job){.action=WRITE, .target=*current(), .brightness=-1});
+        else if (tap == SHOW_LIST) ui.page = OVERVIEW;
+        else if (tap == OPTIONS) ui.page = SETTINGS;
+        else if (tap == SHOW_COLOR) {
+            ui.page = PALETTE;
+            ui.swatch = current()->shade;
+            if (ui.swatch == PRESETS || (ui.swatch < WARM ? !current()->color : !current()->white))
+                ui.swatch = current()->color ? 0 : WARM;
+        } else if (tap == SHOW_SCENES) start((Job){.action=SCENES, .target=*current()});
+        ui.dirty = true;
+    } else if ((tap == CANCEL || tap == BACK) && ui.paired && ui.catalog.count) {
+        start((Job){.action=REFRESH});
+    } else if (ui.page == PAIRING) {
+        if (tap == GO || tap == POWER) start((Job){.action=LINK, .choice=ui.choice});
+        else if (tap == PREV || tap == NEXT) {
+            ui.choice = (ui.choice + (tap == NEXT ? 1 : -1) + ui.count) % ui.count;
+            ui.error = OK;
+            ui.dirty = true;
+        } else if (tap == BACK) start((Job){.action=SCAN});
+    } else if (tap == GO || tap == POWER) {
+        if (ui.paired && ui.error != UNAUTHORIZED) start((Job){.action=REFRESH});
+        else start((Job){.action=SCAN});
+    }
+}
+
+void ui_key(Key key)
+{
+    if (ui.busy) return;
+    if (ui.page == CONTROL && (key == BRIGHTER || key == DARKER)) {
+        if (current()->brightness < 0) return;
+        int value = (ui.pending ? ui.pending : current()->brightness) + (key == BRIGHTER ? 5 : -5);
+        ui.pending = value < 1 ? 1 : value > 100 ? 100 : value;
+        ui.last_step = lv_tick_get();
+        ui.dirty = true;
+    } else interact(key);
+}
+
+void ui_answer(Answer a)
+{
+    ui.busy = false;
+    ui.dirty = true;
+    ui.error = a.result;
+    ui.paired = a.paired;
+    if (ui.job.action == ACKNOWLEDGE) {
+        if (a.result == OK) start((Job){.action=LOAD});
+        else ui.page = WELCOME;
+    } else if (a.notice || (ui.job.action == FORGET && a.result == OK)) {
+        free(ui.catalog.items);
+        free(ui.scenes.items);
+        memset(&ui,0,sizeof ui);
+        ui.page = WELCOME;
+        ui.dirty = true;
+    } else if (a.result != OK) {
+        ui.page = a.result == PRESS_LINK ? PAIRING : PROBLEM;
+    } else if (a.count > 0) {
+        ui.count = a.count;
+        ui.choice = 0;
+        memcpy(ui.ids, a.ids, sizeof ui.ids);
+        ui.page = PAIRING;
+    } else if (ui.job.action == WRITE) {
+        Target *t = current();
+        t->on = ui.job.brightness > 0 || !t->on;
+        if (ui.job.brightness > 0) t->brightness = ui.job.brightness;
+    } else if (ui.job.action == SCENES) {
+        free(ui.scenes.items);
+        ui.scenes = a.catalog;
+        ui.scene = 0;
+        ui.page = SCENE_LIST;
+    } else if (ui.job.action == FAVORITE) {
+        current()->favorite = !current()->favorite;
+        if (!matches(ui.index, ui.filter)) ui.filter = current()->kind;
+        ui.page = CONTROL;
+    } else if (ui.job.action == COLOR || ui.job.action == RECALL) {
+        ui.page = CONTROL;
+        start((Job){.action=REFRESH});
+    } else if (a.catalog.count) {
+        bool initial = !ui.catalog.count || ui.job.action == LINK;
+        int idx = -1;
+        if (!initial)
+            for (int i = 0; i < a.catalog.count; ++i)
+                if (!strcmp(current()->rid, a.catalog.items[i].rid)) idx = i;
+        free(ui.catalog.items);
+        ui.catalog = a.catalog;
+        int favorite = nth(FAVS, 0);
+        ui.index = idx >= 0 ? idx : initial && favorite >= 0 ? favorite : 0;
+        if (initial && favorite >= 0) ui.filter = FAVS;
+        else if (initial || !matches(ui.index, ui.filter)) ui.filter = current()->kind;
+        if (initial || ui.page == OVERVIEW)
+            ui.page = total() > 1 ? OVERVIEW : CONTROL;
+        else ui.page = CONTROL;
+    } else { ui.page = PROBLEM; ui.error = NOT_FOUND; }
+}
+
+static void clicked(lv_event_t *e)
+{
+    interact((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static lv_obj_t *label(lv_obj_t *parent, const char *s, int x, int y, int width,
+                       const lv_font_t *font, unsigned color)
+{
+    lv_obj_t *o = lv_label_create(parent);
+    lv_obj_set_style_text_font(o, font, 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(o, width);
+    lv_label_set_text(o, s);
+    lv_obj_align(o, LV_ALIGN_CENTER, x, y);
+    return o;
+}
+
+// Screen coordinates are relative to the centre, clear of the 114 px corner radii.
+static lv_obj_t *button(const char *s, int tap, int x, int y, int w, int h,
+                        const lv_font_t *font, unsigned bg, unsigned fg)
+{
+    lv_obj_t *o = lv_button_create(lv_screen_active());
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, w, h);
+    lv_obj_align(o, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(0x48525c), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(o, 12, 0);
+    lv_obj_add_event_cb(o, clicked, LV_EVENT_CLICKED, (void *)(intptr_t)tap);
+    if (*s) label(o, s, 0, 0, w, font, fg);
+    return o;
+}
+
+static void arc_move(lv_event_t *e)
+{
+    if (ui.busy || ui.pending) return;
+    int v = lv_arc_get_value(lv_event_get_target(e));
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) show_level(v);
+    else if (v != current()->brightness || !current()->on)
+        start((Job){.action=WRITE, .target=*current(), .brightness=v});
+}
+
+static void tabs(void)
+{
+    int count = 0, pos = 0;
+    for (int k = 0; k <= FAVS; ++k) count += nth(k,0) >= 0;
+    int w = count == 4 ? 88 : 110;
+    for (int k = 0; k <= FAVS; ++k) {
+        if (nth(k,0) < 0) continue;
+        bool active = k == ui.filter;
+        button(titles[k], TAB+k, (2*pos++ - count + 1)*w/2,-195,w-4,50,FONT(18),
+               active ? PANEL : INK, active ? AMBER : MUTED);
+    }
+}
+
+static void heading(const char *title)
+{
+    button(LV_SYMBOL_LEFT,CANCEL,-142,-183,54,60,FONT(24),INK,MUTED);
+    label(lv_screen_active(),title,0,-184,228,FONT(24),AMBER);
+    lv_obj_t *name = label(lv_screen_active(),current()->name,0,-124,350,&kui_font_name,WHITE);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
+}
+
+static const unsigned swatches[] = {
+    0xff5261, 0xff9439, 0xffda4d, 0x57df89, 0x518eff, 0xc077ff,
+    0xffc079, 0xffead1, 0xcbeaff
+};
+
+static void list_page(lv_obj_t *scr)
+{
+    bool scenes = ui.page == SCENE_LIST;
+    int n = scenes ? ui.scenes.count : total();
+    int selected = scenes ? ui.scene : position(ui.index);
+    int base = selected / ROWS * ROWS;
+    if (scenes) heading("Scenes");
+    else tabs();
+    if (!n) {
+        label(scr,"No saved scenes",0,0,350,FONT(24),WHITE);
+        label(scr,"Add one in the Hue app.",0,46,340,FONT(18),MUTED);
+        return;
+    }
+    for (int row = 0; row < ROWS && base + row < n; ++row) {
+        int pos = base + row;
+        const Target *t = scenes ? &ui.scenes.items[pos] : &ui.catalog.items[nth(ui.filter,pos)];
+        int y = scenes ? -65 + row*62 : -112 + row*77;
+        unsigned bg = selected == pos ? 0x343e48 : PANEL;
+        lv_obj_t *card = button("",ROW+row,scenes ? 0 : -38,y,scenes ? 338 : 272,
+                                scenes ? 56 : 68,FONT(18),bg,WHITE);
+        lv_obj_t *name = label(card,t->name,0,scenes ? 0 : -11,scenes ? 308 : 248,
+                               &kui_font_name,WHITE);
+        lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
+        if (scenes) continue;
+        char status[40], level[12];
+        if (t->on && t->brightness >= 0) snprintf(level,sizeof level,"%d%%",t->brightness);
+        else strcpy(level,t->on ? "On" : "Off");
+        if (ui.filter == FAVS) {
+            static const char *const kind[] = {"Zone","Room","Light"};
+            snprintf(status,sizeof status,"%s  /  %s",kind[t->kind],level);
+        } else strcpy(status,level);
+        label(card,status,0,18,240,FONT(18),t->on ? AMBER : MUTED);
+        unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
+        button(LV_SYMBOL_POWER,ROW+ROWS+row,140,y,68,68,FONT(24),
+               t->on ? accent : PANEL,t->on ? INK : MUTED);
+    }
+    int pages = (n+ROWS-1)/ROWS;
+    if (pages > 1) {
+        button(LV_SYMBOL_LEFT,PREV,-108,184,64,58,FONT(24),INK,MUTED);
+        button(LV_SYMBOL_RIGHT,NEXT,108,184,64,58,FONT(24),INK,MUTED);
+    }
+    char progress[36];
+    if (ui.busy) strcpy(progress,"Updating...");
+    else if (pages > 1) snprintf(progress,sizeof progress,"%s%d / %d",
+                                 scenes ? "" : LV_SYMBOL_REFRESH "  ",base/ROWS+1,pages);
+    else strcpy(progress, scenes ? "Back" : LV_SYMBOL_REFRESH "  Refresh");
+    button(progress,scenes ? CANCEL : SYNC,0,184,146,56,FONT(18),INK,MUTED);
+}
+
+static void palette(lv_obj_t *scr)
+{
+    const Target *t = current();
+    static const char *const names[] = {
+        "Red","Orange","Yellow","Green","Blue","Purple","Warm","Neutral","Cool"
+    };
+    heading(t->color ? "Colour" : "White");
+    int first = t->color ? 0 : WARM;
+    int last = t->white ? PRESETS : WARM;
+    for (int i = first; i < last; ++i) {
+        int row = (i-first)/3;
+        int y = 28 + (2*row - (last-first)/3 + 1)*46;
+        lv_obj_t *chip = button("",SWATCH+i,(i%3-1)*106,y,78,78,FONT(24),swatches[i],INK);
+        lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE,0);
+        if (i == ui.swatch) {
+            lv_obj_set_style_outline_width(chip,3,0);
+            lv_obj_set_style_outline_pad(chip,3,0);
+            lv_obj_set_style_outline_color(chip,lv_color_hex(WHITE),0);
+        }
+    }
+    label(scr,ui.busy ? "Applying..." : names[ui.swatch],0,192,270,FONT(24),WHITE);
+}
+
+static void settings(void)
+{
+    heading("Options");
+    button(current()->favorite ? "Remove favourite" : "Add favourite",PIN,0,-52,310,60,FONT(24),AMBER,INK);
+    button(LV_SYMBOL_REFRESH "  Refresh",SYNC,0,20,310,60,FONT(24),PANEL,WHITE);
+    button("Change Bridge",SEARCH,0,92,310,60,FONT(24),PANEL,WHITE);
+    button("Forget Bridge",ASK_FORGET,0,167,264,60,FONT(18),INK,ERROR);
+}
+
+static void welcome(lv_obj_t *scr)
+{
+    label(scr,"Light Remote",0,-180,310,&kui_font_title,AMBER);
+    label(scr,"The developer is responsible for this independent app. Signify does not provide it.",
+          0,-91,334,FONT(18),MUTED);
+    label(scr,"Some lighting effects can trigger migraines or seizures. Stop immediately if you feel unwell.",
+          0,25,342,FONT(18),WHITE);
+    label(scr,ui.error ? messages[ui.error] : "Your Bridge key is stored on this Dot without encryption.",
+          0,110,332,FONT(18),ui.error ? ERROR : MUTED);
+    button(ui.busy ? "Saving..." : "Continue",GO,0,182,242,60,FONT(24),AMBER,INK);
+}
+
+static void confirm_forget(lv_obj_t *scr)
+{
+    label(scr,"Forget Bridge?",0,-152,344,&kui_font_title,WHITE);
+    label(scr,"Remove the saved key and all favourites from this Dot. Pair again to reconnect.",
+          0,-43,334,FONT(24),WHITE);
+    label(scr,"This keeps access enabled on the Bridge itself.",0,52,320,FONT(18),MUTED);
+    button(ui.busy ? "Removing..." : "Forget",REMOVE,0,126,262,60,FONT(24),ERROR,INK);
+    button("Cancel",CANCEL,0,192,226,54,FONT(18),INK,WHITE);
+}
+
+static void control_page(lv_obj_t *scr)
+{
+    const Target *t = current();
+    tabs();
+    int count = total();
+    if (count > 1) {
+        button(LV_SYMBOL_LEFT,PREV,-168,-125,62,68,FONT(24),INK,MUTED);
+        button(LV_SYMBOL_RIGHT,NEXT,168,-125,62,68,FONT(24),INK,MUTED);
+    }
+    lv_obj_t *name = label(scr,t->name,0,-125,272,&kui_font_title,WHITE);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
+
+    int preview = ui.busy && ui.job.action == WRITE ? ui.job.brightness : ui.pending;
+    int level = preview > 0 ? preview : t->brightness;
+    bool on = preview > 0 || t->on;
+    unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
+    if (level >= 0) {
+        lv_obj_t *arc = lv_arc_create(scr);
+        lv_obj_set_size(arc,260,260);
+        lv_obj_align(arc,LV_ALIGN_CENTER,0,32);
+        lv_arc_set_range(arc,1,100);
+        lv_arc_set_value(arc,level > 0 ? level : 1);
+        lv_arc_set_bg_angles(arc,125,55);
+        lv_obj_set_style_arc_color(arc,lv_color_hex(PANEL),LV_PART_MAIN);
+        lv_obj_set_style_arc_color(arc,lv_color_hex(on ? accent : 0x59636b),LV_PART_INDICATOR);
+        lv_obj_set_style_arc_width(arc,18,LV_PART_MAIN);
+        lv_obj_set_style_arc_width(arc,18,LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(arc,lv_color_hex(WHITE),LV_PART_KNOB);
+        lv_obj_set_style_pad_all(arc,5,LV_PART_KNOB);
+        lv_obj_add_event_cb(arc,arc_move,LV_EVENT_VALUE_CHANGED,NULL);
+        lv_obj_add_event_cb(arc,arc_move,LV_EVENT_RELEASED,NULL);
+    }
+    lv_obj_t *power = button("",POWER,0,32,176,176,FONT(24),on ? accent : PANEL,WHITE);
+    lv_obj_set_style_radius(power,LV_RADIUS_CIRCLE,0);
+    unsigned text = on ? INK : WHITE;
+    label(power,LV_SYMBOL_POWER,0,-31,90,FONT(32),text);
+    ui.number = label(power,on ? "On" : "Off",0,24,164,FONT(48),text);
+    if (on && level >= 0) show_level(level);
+
+    bool colors = t->color || t->white;
+    bool scenes = t->area[0];
+    button(LV_SYMBOL_LIST,SHOW_LIST,-137,177,62,60,FONT(24),INK,MUTED);
+    button(LV_SYMBOL_SETTINGS,OPTIONS,137,177,62,60,FONT(24),INK,MUTED);
+    if (ui.busy) label(scr,"Updating...",0,177,188,FONT(18),MUTED);
+    else if (colors && scenes) {
+        button(LV_SYMBOL_TINT,SHOW_COLOR,-65,177,62,54,FONT(24),PANEL,AMBER);
+        button("Scenes",SHOW_SCENES,36,177,120,54,FONT(18),PANEL,WHITE);
+    } else if (colors || scenes) {
+        const char *action = scenes ? "Scenes" : t->color ? LV_SYMBOL_TINT "  Colour" : "White";
+        button(action,scenes ? SHOW_SCENES : SHOW_COLOR,0,177,168,54,FONT(18),PANEL,WHITE);
+    } else button(LV_SYMBOL_REFRESH,SYNC,0,177,100,54,FONT(24),INK,MUTED);
+}
+
+void ui_tick(void)
+{
+    if (ui.pending && lv_tick_elaps(ui.last_step) >= 250)
+        start((Job){.action=WRITE, .target=*current(), .brightness=ui.pending});
+    if (!ui.dirty) return;
+    ui.dirty = false;
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_clean(scr);
+    ui.number = NULL;
+    if (ui.busy && ui.job.action == LOAD && ui.page == PAIRING) {
+        label(scr,"Light Remote",0,-26,342,&kui_font_title,AMBER);
+        label(scr,"Starting up...",0,24,300,FONT(18),MUTED);
+    } else if (ui.busy && (ui.job.action == LOAD || ui.job.action == SCAN)) {
+        label(scr,LV_SYMBOL_WIFI,0,-80,120,FONT(48),AMBER);
+        label(scr,"Finding Hue Bridge",0,0,390,FONT(32),WHITE);
+        label(scr,"Searching your local network...",0,62,370,FONT(18),MUTED);
+    } else if (ui.page == CONTROL) control_page(scr);
+    else if (ui.page == OVERVIEW || ui.page == SCENE_LIST) list_page(scr);
+    else if (ui.page == PALETTE) palette(scr);
+    else if (ui.page == SETTINGS) settings();
+    else if (ui.page == WELCOME) welcome(scr);
+    else if (ui.page == CONFIRM_FORGET) confirm_forget(scr);
+    else {
+        bool pairing = ui.page == PAIRING;
+        bool retry = ui.paired && ui.error != UNAUTHORIZED;
+        if (ui.paired && ui.catalog.count)
+            button(LV_SYMBOL_CLOSE,CANCEL,-138,-186,54,50,FONT(18),INK,MUTED);
+        bool can_forget = !pairing && ui.paired;
+        label(scr,pairing ? "Bridge found" : "Hue Bridge",0,-152,340,FONT(32),WHITE);
+        if (pairing) {
+            char name[32];
+            snprintf(name,sizeof name,"Hue Bridge - %.6s",ui.ids[ui.choice]+10);
+            label(scr,name,0,-89,285,FONT(24),AMBER);
+            if (ui.count > 1) {
+                button(LV_SYMBOL_LEFT,PREV,-164,-89,64,62,FONT(24),INK,MUTED);
+                button(LV_SYMBOL_RIGHT,NEXT,164,-89,64,62,FONT(24),INK,MUTED);
+            }
+        }
+        label(scr,ui.error ? messages[ui.error] : "Press the round button on your Bridge, then tap Pair.",
+              0,pairing ? 0 : -43,340,FONT(24),ui.error ? ERROR : WHITE);
+        const char *action = pairing ? "Pair" : (retry ? "Refresh" : "Scan again");
+        button(ui.busy ? "Connecting..." : action,GO,0,can_forget ? 54 : 108,264,68,FONT(24),AMBER,INK);
+        if (pairing || retry) button("Scan again",SEARCH,0,can_forget ? 123 : 185,210,56,FONT(18),INK,MUTED);
+        if (can_forget) button("Forget Bridge",ASK_FORGET,0,185,246,54,FONT(18),INK,ERROR);
+    }
+}
+
+void ui_start(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr,lv_color_hex(INK),0);
+    lv_obj_set_style_bg_opa(scr,LV_OPA_COVER,0);
+    lv_obj_set_scrollable(scr,false);
+    start((Job){.action=LOAD});
+}

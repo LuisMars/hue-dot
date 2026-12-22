@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Native LVGL display with a fake bridge. No Wi-Fi, credentials or hardware.
+#include "app.h"
+#include "lvgl.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t pixels[502][410];
+static unsigned char rgb[502][410][3];
+static bool changed, setup, notice;
+static lv_indev_t *pointer;
+static lv_indev_data_t sample;
+static Job job;
+static int latency;
+static Target lamps[] = {
+    {ZONE,  "1", "Downstairs", true, 72, .area="a1", .color=true, .white=true, .shade=PRESETS},
+    {ZONE,  "2", "Upstairs", false, 40, .area="a2", .white=true, .shade=PRESETS},
+    {ROOM,  "3", "Salón", true, 72, .area="a3", .color=true, .white=true, .shade=PRESETS},
+    {ROOM,  "4", "Studio", false, 40, .area="a4", .white=true, .shade=PRESETS},
+    {LIGHT, "5", "Lámpara de pie", true, 72, .color=true, .white=true, .shade=PURPLE},
+    {LIGHT, "6", "Bookshelf", true, 72, .color=true, .white=true, .shade=WARM},
+    {LIGHT, "7", "Desk", false, 40, .white=true, .shade=NEUTRAL},
+    {LIGHT, "8", "Smart plug", false, .brightness=-1, .shade=PRESETS},
+};
+static const unsigned members[] = {3,12,3,12,1,2,4,8};
+
+void submit(Job next)
+{
+    job = next;
+    latency = 140;
+}
+
+static Answer simulate(void)
+{
+    if (job.action == FORGET) {
+        for (size_t i = 0; i < sizeof lamps / sizeof lamps[0]; ++i) lamps[i].favorite = false;
+        setup = notice = true;
+        return (Answer){0};
+    }
+    if (job.action == ACKNOWLEDGE) {
+        notice = false;
+        return (Answer){0};
+    }
+    if (job.action == LOAD && notice) return (Answer){.notice=true};
+    Answer a = {.paired=true};
+    if ((job.action == LOAD && setup) || job.action == SCAN)
+        return (Answer){.ids={"001788FFFE123456","001788FFFE789ABC"},.count=2,
+                        .paired=job.action == SCAN && !setup};
+    if (job.action == LINK) setup = false;
+    if (job.action == FAVORITE) {
+        lamps[atoi(job.target.rid)-1].favorite = !job.target.favorite;
+        return a;
+    }
+    if (job.action == SCENES) {
+        const char *names[] = {"Aurora", "Concentración", "Lectura", "Relax", "Tarde"};
+        a.catalog.items = calloc(5,sizeof(Target));
+        if (!a.catalog.items) return (Answer){.result=NO_MEMORY};
+        a.catalog.count = 5;
+        for (int j = 0; j < 5; ++j) {
+            Target *scene = &a.catalog.items[j];
+            strcpy(scene->name,names[j]);
+            strcpy(scene->rid,job.target.rid);
+            scene->brightness = 20 + j*15;
+        }
+        return a;
+    }
+    if (job.action == WRITE || job.action == RECALL || job.action == COLOR) {
+        if (job.action == RECALL) job.brightness = job.target.brightness;
+        if (job.action == COLOR) job.target.on = false;
+        int i = atoi(job.target.rid)-1;
+        for (int k = 4; k < 8; ++k) {
+            if (!(members[i] & members[k])) continue;
+            if (job.action == COLOR) lamps[k].shade = job.choice;
+            lamps[k].on = job.brightness > 0 || !job.target.on;
+            if (job.brightness > 0 && lamps[k].brightness >= 0)
+                lamps[k].brightness = job.brightness;
+        }
+        for (int g = 0; g < 4; ++g) {
+            int sum = 0, count = 0;
+            lamps[g].on = false;
+            for (int k = 4; k < 8; ++k) {
+                if (!(members[g] & members[k]) || !lamps[k].on) continue;
+                lamps[g].on = true;
+                if (lamps[k].brightness >= 0) { sum += lamps[k].brightness; count++; }
+            }
+            if (count) lamps[g].brightness = sum/count;
+        }
+        return a;
+    }
+    a.catalog.count = sizeof lamps / sizeof lamps[0];
+    a.catalog.items = malloc(sizeof lamps);
+    if (!a.catalog.items) return (Answer){.result=NO_MEMORY};
+    memcpy(a.catalog.items,lamps,sizeof lamps);
+    return a;
+}
+
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data)
+{
+    (void)area; (void)data;
+    for (int y=0;y<502;++y) for (int x=0;x<410;++x) {
+        int dx = x<114 ? 114-x : x>295 ? x-295 : 0;
+        int dy = y<114 ? 114-y : y>387 ? y-387 : 0;
+        uint32_t c = dx*dx+dy*dy > 114*114 ? 0 : pixels[y][x];
+        rgb[y][x][0] = c >> 16;
+        rgb[y][x][1] = c >> 8;
+        rgb[y][x][2] = c;
+    }
+    changed = true;
+    lv_display_flush_ready(display);
+}
+
+static void read_touch(lv_indev_t *dev, lv_indev_data_t *data)
+{
+    (void)dev;
+    *data = sample;
+}
+
+void device_start(int pairing)
+{
+    setup = notice = pairing;
+    lv_init();
+    lv_display_t *d = lv_display_create(410,502);
+    lv_display_set_color_format(d,LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_flush_cb(d,flush);
+    lv_display_set_buffers(d,pixels,NULL,sizeof pixels,LV_DISPLAY_RENDER_MODE_FULL);
+    pointer = lv_indev_create();
+    lv_indev_set_type(pointer,LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(pointer,read_touch);
+    lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
+    ui_start();
+}
+
+void touch(int x, int y, int pressed)
+{
+    sample.point = (lv_point_t){x,y};
+    sample.state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    lv_indev_read(pointer);
+}
+
+const void *tick(int ms)
+{
+    lv_tick_inc(ms);
+    if (latency > 0 && (latency -= ms) <= 0) ui_answer(simulate());
+    ui_tick();
+    lv_timer_handler();
+    if (!changed) return NULL;
+    changed = false;
+    return rgb;
+}

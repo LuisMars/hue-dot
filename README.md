@@ -1,0 +1,97 @@
+# Light Remote for Philips Hue
+
+Control lights, rooms and zones from a [Kode Dot](https://docs.kode.diy/). The Dot finds your Bridge on the local network and talks to it directly over HTTPS. No IP address to type or cloud account to connect.
+
+![Three simulator screens showing the light list, brightness dial and colour picker](preview.png)
+
+See four switches at once. Tap a name to dim a light, change its colour or recall a scene. Save the lights and rooms you use most in **Favs**.
+
+[Try the simulator](#try-the-simulator) · [Build and install](#build-and-install) · [Pair a bridge](#pair-a-bridge)
+
+## Before you start
+
+You need a Kode Dot running KodeOS and a Philips Hue Bridge with the local v2 API and at least one configured light. Put both devices on the same local network. Bluetooth-only lights need a Bridge to work with this app.
+
+This independent app is provided by its developer, who is solely responsible for it. Signify does not provide or endorse it.
+
+**Light sensitivity** — Some lighting effects can trigger migraines or seizures. Stop using the app immediately if you feel unwell.
+
+## Pair a Bridge
+
+1. Set up Wi-Fi and the clock in KodeOS. Open **Light Remote** and read the first-use notice.
+2. Tap **Continue** to find nearby Bridges. If several appear, use the arrows to match the last six characters of the Bridge ID.
+3. Press the physical link button on your Bridge and tap **Pair** on the Dot.
+
+Your pairing survives restarts. If the saved IP stops working, the app looks for the same Bridge again and checks its certificate and ID before reusing the key.
+
+## Everyday controls
+
+| To | On the Dot |
+|---|---|
+| Switch a light or group | Tap its power button in the list or the centre of its dial. |
+| Dim | Drag the ring or press up or down for 5% steps. Setting a level turns the light on. |
+| Change colour | Tap the droplet or **White**, then a swatch. Controls depend on the target. The dial approximates the reported colour with a preset. |
+| Recall a scene | Open a room or zone and tap **Scenes**. Create and edit scenes in the Hue app. |
+| Save a favourite | Open the dial, tap the gear and choose **Add favourite**. Store up to 32 per Bridge. |
+| Update readings | Tap **Refresh** below the list or in the gear menu. Switching tabs also refreshes. Changes from other controllers are not streamed. |
+| Go back | Press the red button. In the list, press it again to cycle tabs. |
+
+**Trouble connecting?** Check that the Dot's clock is correct, the Bridge is reachable over IPv4 and your network allows multicast DNS. Guest Wi-Fi often isolates devices. Use **Scan again** to retry or the gear menu to change Bridges.
+
+## Privacy and unpairing
+
+The Dot saves its Bridge key and favourites in unencrypted local storage. Treat your device and flash backups as sensitive. The app uses local discovery and the Bridge API. There is no analytics service.
+
+To remove the saved key and all favourites from the Dot, choose **Forget Bridge** and confirm. This also works from the connection error screen. It does not revoke the key on the Bridge itself. Revoke that authorisation separately if the Dot is lost or the key may have been exposed.
+
+## Try the simulator
+
+The Linux simulator runs the firmware's LVGL interface with sample devices. It cannot reach your Bridge. Install a C/C++ toolchain, CMake, Ninja, Python 3 and Tk. Activate [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/) 6.1.1 in your shell so it can fetch the pinned components.
+
+```bash
+git clone https://github.com/LuisMars/hue-dot.git
+cd hue-dot
+idf.py reconfigure
+./simulator.sh
+```
+
+Use the arrow keys for the D-pad, Enter or Space for the blue button and Backspace for the red button. Click or drag to simulate touch. The simulator resets favourites when it closes.
+
+```bash
+./simulator.sh --setup   # First use and two simulated Bridges
+./simulator.sh --test    # API and LVGL tests with snapshots in build-sim/
+./simulator.sh --smoke   # Headless renderer and input checks
+```
+
+## Build and install
+
+Run these commands from the repository root with ESP-IDF 6.1.1 active. The first build fetches [Kode SDK v0.1.5](https://github.com/kodediy/kode-sdk/tree/v0.1.5) and the components in [dependencies.lock](dependencies.lock).
+
+```bash
+idf.py build
+cat build/flash_args
+```
+
+**Check the flash plan.** For this SDK, the only image must be `0x1a00000 hue_dot.bin`. Stop if any address or image differs. Leave KodeOS intact and never erase the flash.
+
+Use a free serial port and replace `/dev/ttyACM0` with your own port below. The chip check restarts the Dot. Confirm that it reports an ESP32-P4 before installing.
+
+```bash
+python -m esptool --chip esp32p4 -p /dev/ttyACM0 --after hard-reset chip-id
+```
+
+Installing replaces the active test app. The project ID remains `hue_dot` for compatibility with earlier builds.
+
+```bash
+idf.py -p /dev/ttyACM0 flash
+```
+
+Hold Back and D-pad left for two seconds and release to return to KodeOS. For the optional launcher icon, use the [KodeOS app icon guide](https://docs.kode.diy/internals/app-icon) with project name `hue_dot` and the [appdata](appdata/) folder.
+
+## Source and licence
+
+- [UI](main/ui.c) uses LVGL and Kode's Outfit fonts. [Device entry point](main/app_main.c) connects it to the display and buttons.
+- [Bridge transport](main/bridge.c) handles mDNS, HTTPS and local storage outside the UI task. [Hue requests](main/hue.c) map room and zone commands to their grouped light services.
+- [Simulator](sim/) and [tests](test/test.c) use fake data. Please remove device IDs, access keys and private room names from bug reports.
+
+Released under [GPL-3.0-or-later](LICENSE). See [licence notices](NOTICE.md) for the template, dependencies and additional permissions.
