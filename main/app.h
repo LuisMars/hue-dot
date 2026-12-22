@@ -7,6 +7,7 @@ typedef struct {
     Action action;
     int choice;
     Target target;
+    Tone tone;
     int brightness;
 } Job;
 

@@ -275,7 +275,7 @@ static Result execute(Job job, Answer *a)
         bridge = candidate;
         if (save() != OK) return STORAGE;
     }
-    if (job.action == COLOR) return set_color(&bridge, request, &job.target, job.choice);
+    if (job.action == COLOR) return set_color(&bridge, request, &job.target, job.tone);
     if (job.action == SCENES) return list_scenes(&bridge, request, &job.target, &a->catalog);
     if (job.action == RECALL) return recall(&bridge, request, &job.target);
     if (job.action == WRITE)

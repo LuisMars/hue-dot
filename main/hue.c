@@ -128,29 +128,12 @@ static int order(const void *x, const void *y)
     return cmp ? cmp : strcmp(a->rid, b->rid);
 }
 
-// CIE 1931 coordinates in hundredths and white temperatures in mirek.
-static const int xy[WARM][2] = {
-    {64,33}, {56,40}, {44,49}, {27,61}, {16,11}, {32,16}
-};
-static const int temperatures[] = {454, 285, 167};
-
-static Preset nearest(const cJSON *lamp)
+static PointXY point(const cJSON *item)
 {
-    const cJSON *temp = field(lamp, "color_temperature");
-    double m = cJSON_GetNumberValue(field(temp, "mirek"));
-    if (m > 0 && !cJSON_IsFalse(field(temp, "mirek_valid")))
-        return m > 369 ? WARM : m > 226 ? NEUTRAL : COOL;
-    const cJSON *point = field(field(lamp, "color"), "xy");
-    double x = cJSON_GetNumberValue(field(point, "x"));
-    double y = cJSON_GetNumberValue(field(point, "y"));
-    Preset result = PRESETS;
-    double best = 0.025;
-    for (int i = 0; i < WARM; ++i) {
-        double dx = x - xy[i][0] / 100.0, dy = y - xy[i][1] / 100.0;
-        double d = dx*dx + dy*dy;
-        if (d < best) { result = i; best = d; }
-    }
-    return result;
+    double x = cJSON_GetNumberValue(field(item, "x"));
+    double y = cJSON_GetNumberValue(field(item, "y"));
+    if (!(x >= 0 && y > 0 && x+y <= 1.001)) return (PointXY){0};
+    return (PointXY){x,y};
 }
 
 static void copy_name(Target *t, const char *name)
@@ -193,8 +176,13 @@ Result discover(const Bridge *b, Request request, Catalog *out)
                 const char *area = str(item, "id");
                 if (k != LIGHT && uuid(area)) strcpy(t->area, area);
                 copy_name(t, name);
-                t->shade = nearest(lamp);
-                t->color = cJSON_IsObject(field(lamp, "color"));
+                const cJSON *color = field(lamp, "color");
+                t->color = cJSON_IsObject(color);
+                const cJSON *gamut = field(color, "gamut");
+                PointXY red = point(field(gamut,"red")), green = point(field(gamut,"green"));
+                PointXY blue = point(field(gamut,"blue"));
+                if (red.y && green.y && blue.y) t->gamut = (Gamut){red,green,blue};
+                t->tone = from_xy(point(field(color,"xy")));
                 const cJSON *temp = field(lamp, "color_temperature");
                 t->white = cJSON_IsObject(temp);
                 const cJSON *limits = field(temp, "mirek_schema");
@@ -203,6 +191,9 @@ Result discover(const Bridge *b, Request request, Catalog *out)
                 bool valid = lo >= 1 && hi >= lo && hi <= 1000;
                 t->coolest = valid ? (int)lo : 153;
                 t->warmest = valid ? (int)hi : 500;
+                double m = cJSON_GetNumberValue(field(temp, "mirek"));
+                if (m >= 1 && m <= 1000 && !cJSON_IsFalse(field(temp,"mirek_valid")))
+                    t->tone.mirek = clamp_white((int)m,t->coolest,t->warmest);
                 double v = cJSON_GetNumberValue(field(field(lamp, "dimming"), "brightness"));
                 if (v >= 0 && v <= 100) t->brightness = (int)(v + 0.5);
             }
@@ -252,20 +243,22 @@ Result change(const Bridge *b, Request request, const Target *t, int brightness)
     return put(b, request, path, body, t->rid);
 }
 
-Result set_color(const Bridge *b, Request request, const Target *t, Preset preset)
+Result set_color(const Bridge *b, Request request, const Target *t, Tone tone)
 {
-    if (!uuid(t->rid) || (unsigned)preset >= PRESETS) return INVALID;
+    if (!uuid(t->rid) || tone.mirek < 0) return INVALID;
     char path[96], body[112];
     snprintf(path, sizeof path, API "%s/%s", t->kind == LIGHT ? "light" : "grouped_light", t->rid);
-    if (preset < WARM) {
-        if (!t->color) return INVALID;
-        snprintf(body, sizeof body, "{\"on\":{\"on\":true},\"color\":{\"xy\":{\"x\":0.%02d,\"y\":0.%02d}}}",
-                 xy[preset][0], xy[preset][1]);
+    if (!tone.mirek) {
+        if (!t->color || (unsigned)tone.hue >= 360 || (unsigned)tone.saturation > 100)
+            return INVALID;
+        PointXY xy = to_xy(tone,t->gamut);
+        int x = (int)(xy.x*10000 + .5f), y = (int)(xy.y*10000 + .5f);
+        if (x < 0 || y <= 0 || x >= 10000 || y >= 10000) return INVALID;
+        snprintf(body, sizeof body, "{\"on\":{\"on\":true},\"color\":{\"xy\":{\"x\":0.%04d,\"y\":0.%04d}}}",
+                 x,y);
     } else {
         if (!t->white) return INVALID;
-        int m = temperatures[preset - WARM];
-        if (m < t->coolest) m = t->coolest;
-        if (m > t->warmest) m = t->warmest;
+        int m = clamp_white(tone.mirek,t->coolest,t->warmest);
         snprintf(body, sizeof body, "{\"on\":{\"on\":true},\"color_temperature\":{\"mirek\":%d}}", m);
     }
     return put(b, request, path, body, t->rid);

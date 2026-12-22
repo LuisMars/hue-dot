@@ -2,6 +2,7 @@
 #include "app.h"
 #include "lvgl.h"
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +20,7 @@ LV_FONT_DECLARE(kui_font_name)
 
 enum Page { PAIRING, CONTROL, PROBLEM, OVERVIEW, SCENE_LIST, SETTINGS, PALETTE, WELCOME, CONFIRM_FORGET };
 enum Tap { TAB = 10, SEARCH = 20, GO, SYNC, CANCEL, SHOW_LIST, OPTIONS, SHOW_COLOR, SHOW_SCENES, PIN, ASK_FORGET, REMOVE,
-           ROW = 40, SWATCH = 50 };
+           SHOW_WHITE, ROW = 40, WHITE_PRESET = 50 };
 enum { ROWS = 4, FAVS = KIND_COUNT };
 static const char *const titles[] = {"Zones", "Rooms", "Lights", "Favs"};
 static const char *const messages[] = {
@@ -34,7 +35,9 @@ static const char *const messages[] = {
 static struct {
     enum Page page, previous;
     Catalog catalog, scenes;
-    int filter, scene, swatch;
+    int filter, scene, temperature;
+    bool white_mode;
+    Tone wheel;
     int index;
     char ids[MAX_BRIDGES][17];
     int count, choice;
@@ -132,6 +135,46 @@ static void browse(int tap)
     ui.dirty = true;
 }
 
+static int white_limit(int m)
+{
+    return clamp_white(m,current()->coolest,current()->warmest);
+}
+
+static void open_picker(void)
+{
+    const Target *t = current();
+    ui.page = PALETTE;
+    ui.white_mode = t->white && (!t->color || t->tone.mirek > 0);
+    ui.wheel = t->tone.hue >= 0 ? t->tone : (Tone){.hue=30,.saturation=85};
+    ui.wheel.mirek = 0;
+    ui.temperature = white_limit(t->tone.mirek ? t->tone.mirek : 370);
+}
+
+static Tone selection(void)
+{
+    return ui.white_mode ? (Tone){.mirek=ui.temperature} : ui.wheel;
+}
+
+static void choose(int tap)
+{
+    if (tap == POWER || tap == GO) {
+        start((Job){.action=COLOR,.target=*current(),.tone=selection()});
+    } else if (tap == SHOW_WHITE || tap == SHOW_COLOR) {
+        ui.white_mode = tap == SHOW_WHITE;
+    } else if (ui.white_mode) {
+        static const int whites[] = {370,250,154};
+        if (tap >= WHITE_PRESET && tap < WHITE_PRESET+3)
+            ui.temperature = white_limit(whites[tap-WHITE_PRESET]);
+        else if (tap == PREV || tap == NEXT || tap == BRIGHTER || tap == DARKER)
+            ui.temperature = white_limit(ui.temperature + (tap == PREV || tap == DARKER ? 10 : -10));
+    } else if (tap == PREV || tap == NEXT) {
+        ui.wheel.hue = (ui.wheel.hue + (tap == NEXT ? 10 : 350)) % 360;
+    } else if (tap == BRIGHTER || tap == DARKER) {
+        int value = ui.wheel.saturation + (tap == BRIGHTER ? 5 : -5);
+        ui.wheel.saturation = value < 0 ? 0 : value > 100 ? 100 : value;
+    }
+}
+
 static void interact(int tap)
 {
     if (ui.busy || ui.pending) return;
@@ -158,17 +201,7 @@ static void interact(int tap)
             if (tap == PIN || tap == POWER) start((Job){.action=FAVORITE, .target=*current()});
         } else if (ui.page == SCENE_LIST) {
             browse(tap);
-        } else {
-            int first = current()->color ? 0 : WARM;
-            int n = (current()->white ? PRESETS : WARM) - first;
-            if (tap == PREV || tap == NEXT || tap == BRIGHTER || tap == DARKER) {
-                int step = tap == NEXT ? 1 : tap == PREV ? -1 : tap == BRIGHTER ? -3 : 3;
-                ui.swatch = first + (ui.swatch - first + step + n) % n;
-            } else if (tap == POWER || (tap >= SWATCH && tap < SWATCH + PRESETS)) {
-                if (tap != POWER) ui.swatch = tap - SWATCH;
-                start((Job){.action=COLOR, .target=*current(), .choice=ui.swatch});
-            }
-        }
+        } else choose(tap);
         ui.dirty = true;
     } else if (ui.page == CONTROL || ui.page == OVERVIEW) {
         if (tap >= TAB && tap <= TAB + FAVS) {
@@ -185,12 +218,8 @@ static void interact(int tap)
         else if (tap == POWER) start((Job){.action=WRITE, .target=*current(), .brightness=-1});
         else if (tap == SHOW_LIST) ui.page = OVERVIEW;
         else if (tap == OPTIONS) ui.page = SETTINGS;
-        else if (tap == SHOW_COLOR) {
-            ui.page = PALETTE;
-            ui.swatch = current()->shade;
-            if (ui.swatch == PRESETS || (ui.swatch < WARM ? !current()->color : !current()->white))
-                ui.swatch = current()->color ? 0 : WARM;
-        } else if (tap == SHOW_SCENES) start((Job){.action=SCENES, .target=*current()});
+        else if (tap == SHOW_COLOR) open_picker();
+        else if (tap == SHOW_SCENES) start((Job){.action=SCENES, .target=*current()});
         ui.dirty = true;
     } else if ((tap == CANCEL || tap == BACK) && ui.paired && ui.catalog.count) {
         start((Job){.action=REFRESH});
@@ -352,10 +381,170 @@ static void heading(const char *title)
     lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
 }
 
-static const unsigned swatches[] = {
-    0xff5261, 0xff9439, 0xffda4d, 0x57df89, 0x518eff, 0xc077ff,
-    0xffc079, 0xffead1, 0xcbeaff
-};
+// Display colours are approximate. White mode always sends a temperature,
+// independently of the RGB preview used for the screen.
+static lv_color_t white_preview(int mirek)
+{
+    int m = clamp_white(mirek,153,500);
+    if (m >= 250) return lv_color_make(255,244-(m-250)*92/250,216-(m-250)*161/250);
+    return lv_color_make(255-(250-m)*82/97,244-(250-m)*26/97,216+(250-m)*39/97);
+}
+
+static unsigned accent_for(Tone tone)
+{
+    if (tone.mirek) return lv_color_to_u32(white_preview(tone.mirek)) & 0xffffff;
+    if (tone.hue < 0) return AMBER;
+    // Leave enough light behind the black power icon and readout.
+    return lv_color_to_u32(lv_color_hsv_to_rgb(tone.hue,tone.saturation*55/100,100)) & 0xffffff;
+}
+
+static const char *colour_name(Tone tone)
+{
+    static const char *const names[] = {"red","orange","yellow","lime","green","mint",
+                                       "cyan","sky blue","blue","violet","magenta","pink"};
+    return tone.saturation < 6 ? "white" : names[((tone.hue+15)/30)%12];
+}
+
+// End stops leave room for the entire marker, even at full saturation.
+enum { WHEEL = 224, RADIUS = WHEEL/2, BAR = 328, BAR_HEIGHT = 88,
+       INSET = 19, REACH = RADIUS-INSET, TRACK = BAR-1-2*INSET };
+static uint16_t *surface;
+static lv_obj_t *cursor, *apply_button, *apply_text, *kelvin;
+
+static Tone wheel_at(int dx, int dy)
+{
+    int sat = (int)(sqrtf(dx*dx+dy*dy)*100/REACH + .5f);
+    return (Tone){.hue = dx || dy ? lv_atan2(dx,-dy)%360 : 0,
+                  .saturation = sat > 100 ? 100 : sat};
+}
+
+static int temperature_at(int x)
+{
+    int span = current()->warmest-current()->coolest;
+    return white_limit(current()->warmest - (span*(x-INSET) + TRACK/2)/TRACK);
+}
+
+static void update_preview(void)
+{
+    Tone tone = selection();
+    int x,y;
+    if (ui.white_mode) {
+        int span = current()->warmest-current()->coolest;
+        x = span ? INSET + TRACK*(current()->warmest-ui.temperature)/span - BAR/2 : 0;
+        y = -7;
+        int k = (1000000+ui.temperature/2)/ui.temperature;
+        lv_label_set_text_fmt(kelvin,"%d K",k);
+        lv_label_set_text(apply_text,ui.busy ? "Applying..." : "Apply white");
+    } else {
+        float a = tone.hue * .01745329252f;
+        float radius = REACH * tone.saturation / 100.f;
+        x = (int)lroundf(sinf(a)*radius);
+        y = 6 - (int)lroundf(cosf(a)*radius);
+        if (ui.busy) lv_label_set_text(apply_text,"Applying...");
+        else lv_label_set_text_fmt(apply_text,"Apply %s",colour_name(tone));
+    }
+    lv_obj_align(cursor,LV_ALIGN_CENTER,x,y);
+    lv_obj_set_style_bg_color(apply_button,lv_color_hex(accent_for(tone)),0);
+}
+
+static void drag_colour(lv_event_t *e)
+{
+    if (ui.busy) return;
+    lv_indev_t *input = lv_indev_active();
+    if (!input) return;
+    lv_point_t p;
+    lv_indev_get_point(input,&p);
+    lv_area_t bounds;
+    lv_obj_get_coords(lv_event_get_target(e),&bounds);
+    if (ui.white_mode) ui.temperature = temperature_at(p.x-bounds.x1);
+    else ui.wheel = wheel_at(p.x-bounds.x1-RADIUS,p.y-bounds.y1-RADIUS);
+    update_preview();
+}
+
+static bool draw_picker(lv_obj_t *scr)
+{
+    // One shared RGB565 canvas. Only the marker moves during a drag.
+    static bool cached_wheel;
+    if (!surface) surface = malloc(WHEEL*WHEEL*sizeof *surface);
+    if (!surface) return false;
+    int width = ui.white_mode ? BAR : WHEEL;
+    int height = ui.white_mode ? BAR_HEIGHT : WHEEL;
+    if (ui.white_mode) {
+        for (int x=0; x<BAR; ++x)
+            surface[x] = lv_color_to_u16(white_preview(temperature_at(x)));
+        for (int y=1; y<BAR_HEIGHT; ++y)
+            memcpy(surface+y*BAR,surface,BAR*sizeof *surface);
+        // Match the rounded corners of the presets below the slider.
+        for (int y=0; y<22; ++y) {
+            for (int x=0; x<22; ++x) {
+                if ((22-x)*(22-x)+(22-y)*(22-y) <= 22*22) continue;
+                int top=y*BAR, bottom=(BAR_HEIGHT-1-y)*BAR;
+                surface[top+x] = surface[top+BAR-1-x] =
+                    surface[bottom+x] = surface[bottom+BAR-1-x] = lv_color_to_u16(lv_color_hex(INK));
+            }
+        }
+        cached_wheel = false;
+    } else if (!cached_wheel) {
+        for (int y=0; y<WHEEL; ++y) {
+            for (int x=0; x<WHEEL; ++x) {
+                int dx=x-RADIUS, dy=y-RADIUS;
+                lv_color_t color = lv_color_hex(INK);
+                if (dx*dx+dy*dy <= RADIUS*RADIUS) {
+                    Tone t=wheel_at(dx,dy);
+                    color=lv_color_hsv_to_rgb(t.hue,t.saturation,100);
+                }
+                surface[y*WHEEL+x] = lv_color_to_u16(color);
+            }
+        }
+        cached_wheel = true;
+    }
+    lv_obj_t *canvas = lv_canvas_create(scr);
+    lv_canvas_set_buffer(canvas,surface,width,height,LV_COLOR_FORMAT_RGB565);
+    lv_obj_align(canvas,LV_ALIGN_CENTER,0,ui.white_mode ? -7 : 6);
+    lv_obj_set_clickable(canvas,true);
+    lv_obj_set_scrollable(canvas,false);
+    lv_obj_add_event_cb(canvas,drag_colour,LV_EVENT_PRESSING,NULL);
+    cursor = lv_obj_create(scr);
+    lv_obj_remove_style_all(cursor);
+    lv_obj_set_clickable(cursor,false);
+    lv_obj_set_scrollable(cursor,false);
+    lv_obj_set_size(cursor,30,30);
+    lv_obj_set_style_radius(cursor,LV_RADIUS_CIRCLE,0);
+    lv_obj_set_style_border_width(cursor,4,0);
+    lv_obj_set_style_border_color(cursor,lv_color_hex(INK),0);
+    lv_obj_set_style_outline_width(cursor,3,0);
+    lv_obj_set_style_outline_color(cursor,lv_color_hex(WHITE),0);
+    return true;
+}
+
+static void palette(lv_obj_t *scr)
+{
+    const Target *t = current();
+    button(LV_SYMBOL_LEFT,CANCEL,-132,-187,76,76,FONT(32),PANEL,WHITE);
+    if (t->color && t->white) {
+        button("Colour",SHOW_COLOR,-23,-187,126,76,FONT(24),
+               ui.white_mode ? INK : PANEL,ui.white_mode ? WHITE : AMBER);
+        button("White",SHOW_WHITE,111,-187,126,76,FONT(24),
+               ui.white_mode ? PANEL : INK,ui.white_mode ? AMBER : WHITE);
+    } else label(scr,t->white ? "White" : "Colour",0,-187,180,FONT(24),AMBER);
+    lv_obj_t *name=label(scr,t->name,0,-130,342,&kui_font_name,WHITE);
+    lv_label_set_long_mode(name,LV_LABEL_LONG_SCROLL_CIRCULAR);
+    if (!draw_picker(scr)) {
+        label(scr,"Not enough memory",0,0,340,FONT(24),ERROR);
+        return;
+    }
+    if (ui.white_mode) {
+        kelvin=label(scr,"",0,-83,320,&kui_font_title,WHITE);
+        static const char *const names[]={"Warm","Neutral","Cool"};
+        for (int i=0;i<3;++i)
+            bottom(names[i],WHITE_PRESET+i,(i-1)*114,85,106,80,FONT(24),PANEL,WHITE);
+    }
+    apply_button = button("",GO,0,178,288,86,FONT(24),AMBER,INK);
+    lv_obj_set_style_radius(apply_button,22,0);
+    lv_obj_set_ext_click_area(apply_button,4);
+    apply_text = label(apply_button,"",0,0,284,FONT(24),INK);
+    update_preview();
+}
 
 static void list_page(lv_obj_t *scr)
 {
@@ -394,7 +583,7 @@ static void list_page(lv_obj_t *scr)
             snprintf(status,sizeof status,"%s  /  %s",kind[t->kind],level);
         } else strcpy(status,level);
         label(card,status,0,18,240,FONT(18),t->on ? AMBER : MUTED);
-        unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
+        unsigned accent = accent_for(t->tone);
         lv_obj_t *toggle = button(LV_SYMBOL_POWER,ROW+ROWS+row,139,y,88,68,FONT(32),
                                   t->on ? accent : PANEL,t->on ? INK : WHITE);
         lv_obj_set_ext_click_area(toggle,2);
@@ -416,30 +605,6 @@ static void list_page(lv_obj_t *scr)
         const lv_font_t *font = pages > 1 && (pages > 9 || ui.busy) ? FONT(18) : FONT(24);
         bottom(progress,scenes ? CANCEL : SYNC,0,180,pages > 1 ? 116 : 250,82,font,PANEL,WHITE);
     }
-}
-
-static void palette(lv_obj_t *scr)
-{
-    const Target *t = current();
-    static const char *const names[] = {
-        "Red","Orange","Yellow","Green","Blue","Purple","Warm","Neutral","Cool"
-    };
-    heading(t->color ? "Colour" : "White");
-    int first = t->color ? 0 : WARM;
-    int last = t->white ? PRESETS : WARM;
-    for (int i = first; i < last; ++i) {
-        int row = (i-first)/3;
-        int y = 28 + (2*row - (last-first)/3 + 1)*46;
-        lv_obj_t *chip = button(names[i],SWATCH+i,(i%3-1)*106,y,80,80,FONT(18),swatches[i],INK);
-        lv_obj_set_style_radius(chip, 24,0);
-        lv_obj_set_ext_click_area(chip,4);
-        if (i == ui.swatch) {
-            lv_obj_set_style_outline_width(chip,3,0);
-            lv_obj_set_style_outline_pad(chip,3,0);
-            lv_obj_set_style_outline_color(chip,lv_color_hex(WHITE),0);
-        }
-    }
-    label(scr,ui.busy ? "Applying..." : "Tap to apply",0,192,270,FONT(18),MUTED);
 }
 
 static void settings(void)
@@ -488,7 +653,7 @@ static void control_page(lv_obj_t *scr)
     int preview = ui.busy && ui.job.action == WRITE ? ui.job.brightness : ui.pending;
     int level = preview > 0 ? preview : t->brightness;
     bool on = preview > 0 || t->on;
-    unsigned accent = t->shade < PRESETS ? swatches[t->shade] : AMBER;
+    unsigned accent = accent_for(t->tone);
     lv_obj_t *arc = NULL;
     if (level >= 0) {
         arc = lv_arc_create(scr);

@@ -2,6 +2,7 @@
 #include "app.h"
 #include "lvgl.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,10 +52,10 @@ static Result mock(const Bridge *b, Method method, const char *path, const char 
                 "{\"rtype\":\"grouped_light\",\"rid\":\"" PLUG "\"}]}");
         else if (!strcmp(path, RES "grouped_light"))
             *response = DATA("{\"id\":\"" GROUP "\",\"on\":{\"on\":true},\"dimming\":{\"brightness\":72.2}},"
-                "{\"id\":\"" PLUG "\",\"on\":{\"on\":false}}");
+                "{\"id\":\"" PLUG "\",\"on\":{\"on\":false},\"color_temperature\":{\"mirek\":370,\"mirek_valid\":true}}");
         else if (!strcmp(path, RES "light"))
             *response = DATA("{\"id\":\"" PLUG "\",\"metadata\":{\"name\":\"Plug\"},\"on\":{\"on\":true}},"
-                "{\"id\":\"" BULB "\",\"metadata\":{\"name\":\"Lámpara 2\"},\"color\":{\"xy\":{\"x\":0.16,\"y\":0.11}},\"color_temperature\":{\"mirek_schema\":{\"mirek_minimum\":190,\"mirek_maximum\":400}},\"on\":{\"on\":false},"
+                "{\"id\":\"" BULB "\",\"metadata\":{\"name\":\"Lámpara 2\"},\"color\":{\"xy\":{\"x\":0.16,\"y\":0.11}},\"color_temperature\":{\"mirek\":250,\"mirek_valid\":false,\"mirek_schema\":{\"mirek_minimum\":190,\"mirek_maximum\":400}},\"on\":{\"on\":false},"
                 "\"dimming\":{\"brightness\":50}}");
         else assert(0);
     }
@@ -77,7 +78,7 @@ static Result feature_mock(const Bridge *b, Method method, const char *path, con
             *response = DATA("{\"rid\":\"" GROUP "\"}");
         } else {
             assert(!strcmp(path, RES "light/" BULB));
-            assert(!strcmp(body,"{\"on\":{\"on\":true},\"color\":{\"xy\":{\"x\":0.16,\"y\":0.11}}}") ||
+            assert(!strcmp(body,"{\"on\":{\"on\":true},\"color\":{\"xy\":{\"x\":0.1500,\"y\":0.0600}}}") ||
                    !strcmp(body,"{\"on\":{\"on\":true},\"color_temperature\":{\"mirek\":400}}") ||
                    !strcmp(body,"{\"on\":{\"on\":true},\"color_temperature\":{\"mirek\":190}}"));
             *response = DATA("{\"rid\":\"" BULB "\"}");
@@ -111,12 +112,24 @@ static Catalog api_tests(void)
     assert(scenes.count == 1 && !strcmp(scenes.items[0].name,"Café"));
     assert(recall(&b,feature_mock,&scenes.items[0]) == OK);
     free(scenes.items);
-    assert(c.items[2].shade == BLUE);
-    assert(set_color(&b,feature_mock,&c.items[2],BLUE) == OK);
-    assert(set_color(&b,feature_mock,&c.items[2],WARM) == OK);
-    assert(set_color(&b,feature_mock,&c.items[2],COOL) == OK);
-    assert(set_color(&b,feature_mock,&c.items[3],WARM) == INVALID);
-    assert(set_color(&b,feature_mock,&c.items[3],RED) == INVALID);
+    assert(c.items[1].white && c.items[1].tone.mirek == 370);
+    Tone read = c.items[2].tone;
+    assert(!read.mirek && read.hue >= 210 && read.hue <= 250 && read.saturation > 50);
+    Tone blue = {.hue=240,.saturation=100};
+    assert(set_color(&b,feature_mock,&c.items[2],blue) == OK);
+    assert(set_color(&b,feature_mock,&c.items[2],(Tone){.mirek=500}) == OK);
+    assert(set_color(&b,feature_mock,&c.items[2],(Tone){.mirek=153}) == OK);
+    assert(set_color(&b,feature_mock,&c.items[3],(Tone){.mirek=370}) == INVALID);
+    assert(set_color(&b,feature_mock,&c.items[3],blue) == INVALID);
+    assert(set_color(&b,feature_mock,&c.items[2],(Tone){.hue=-1}) == INVALID);
+    assert(set_color(&b,feature_mock,&c.items[2],(Tone){.saturation=101}) == INVALID);
+    for (int h=0; h<360; h+=5) {
+        Tone picked = {.hue=h,.saturation=83};
+        Tone result = from_xy(to_xy(picked,(Gamut){0}));
+        assert(result.hue == h && result.saturation == 83);
+    }
+    PointXY clipped = to_xy(blue,(Gamut){{.6f,.3f},{.3f,.6f},{.2f,.15f}});
+    assert(fabsf(clipped.x-.2f) < .0001f && fabsf(clipped.y-.15f) < .0001f);
     assert(change(&b,mock,&c.items[0],-1) == OK);
     assert(change(&b,mock,&c.items[2],55) == OK);
     assert(change(&b,mock,&c.items[3],50) == INVALID);
@@ -351,8 +364,16 @@ int main(int argc, char **argv)
     tap(150,139);
     tap(259,457); // right edge of Colour
     capture(dir,"palette");
-    tap(205,279);
-    assert(last.action == COLOR && last.choice == BLUE);
+    before = jobs;
+    tap(316,64);
+    capture(dir,"white");
+    tap(91,336);
+    tap(182,64);
+    tap(108,313);
+    capture(dir,"blue");
+    assert(jobs == before);
+    tap(205,429);
+    assert(last.action == COLOR && abs(last.tone.hue-240)<=2 && last.tone.saturation>=98);
     ui_answer((Answer){.paired=true});
     assert(last.action == REFRESH);
     Catalog colored = {.items=malloc(sizeof(Target)*4),.count=4};
@@ -417,6 +438,29 @@ int main(int argc, char **argv)
     capture(NULL,"");
     tap(151,466);
     assert(last.action == REFRESH);
+    for (int i=0; i<4; ++i) {
+        Catalog lamp = {.items=calloc(1,sizeof(Target)),.count=1};
+        lamp.items[0]=(Target){.kind=LIGHT,.name="Desk",.white=true,.tone={.mirek=250},
+                                .coolest=190,.warmest=400};
+        ui_answer((Answer){.paired=true,.catalog=lamp});
+        capture(NULL,"");
+        tap(205,429);
+        capture(dir,"white_only");
+        before = jobs;
+        if (!i) {
+            sample.point = (lv_point_t){41,244};
+            sample.state = LV_INDEV_STATE_PRESSED;
+            lv_indev_read(pointer);
+            tap(368,244);
+        } else tap(91+(i-1)*114,336);
+        assert(jobs == before);
+        ui_key(POWER);
+        int expected[] = {190,370,250,190};
+        assert(last.action == COLOR && last.tone.mirek == expected[i]);
+        ui_answer((Answer){.paired=true});
+        assert(last.action == REFRESH);
+    }
+    puts("Colour wheel, white slider, presets and explicit apply passed");
     puts("Button separation, rounded corners and footer edge taps passed");
     puts("First use, storage retry, cancel and forget passed");
     puts("Accents, scenes, colour, favourites, list, touch and D-pad controls passed");

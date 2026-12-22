@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "color.h"
 #include <stdbool.h>
 #include <stddef.h>
 
 typedef enum { ZONE, ROOM, LIGHT, KIND_COUNT } Kind;
-typedef enum { RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE, WARM, NEUTRAL, COOL, PRESETS } Preset;
-
 typedef struct {
     char ip[16], id[17], key[81];
 } Bridge;
@@ -18,7 +17,8 @@ typedef struct {
     char area[37];  // scene owner, distinct from the grouped_light service
     bool color, white, favorite;
     int coolest, warmest;
-    Preset shade;  // nearest preset, PRESETS if unknown
+    Tone tone;
+    Gamut gamut;
 } Target;
 
 typedef struct {
@@ -45,4 +45,4 @@ Result discover(const Bridge *b, Request request, Catalog *out);
 Result change(const Bridge *b, Request request, const Target *target, int brightness);
 Result list_scenes(const Bridge *b, Request request, const Target *area, Catalog *out);
 Result recall(const Bridge *b, Request request, const Target *scene);
-Result set_color(const Bridge *b, Request request, const Target *t, Preset preset);
+Result set_color(const Bridge *b, Request request, const Target *t, Tone tone);

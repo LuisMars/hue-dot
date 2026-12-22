@@ -23,7 +23,7 @@ cmake -G Ninja -S "$lv" -B build-sim/lv -DLV_CONF_SKIP=ON -DCONFIG_LV_BUILD_DEMO
     "-DCMAKE_C_FLAGS=${flags[*]}"
 cmake --build build-sim/lv --parallel 6
 common=(-std=c11 -g -O1 -Wall -Wextra -Werror -I main -I "$json" -I "$lv" "${flags[@]}"
-        main/hue.c main/ui.c "$json"/cJSON.c
+        main/hue.c main/color.c main/ui.c "$json"/cJSON.c
         "$fonts"/kui_font_{title,digits_34,name,digits_28}.c)
 if [[ ${1:-} == --test ]]; then
     cc "${common[@]}" test/test.c build-sim/lv/liblvgl.a -lm -o build-sim/tests

@@ -2,7 +2,7 @@
 
 Control lights, rooms and zones from a [Kode Dot](https://docs.kode.diy/). The Dot finds your Bridge on the local network and talks to it directly over HTTPS. No IP address to type or cloud account to connect.
 
-![Three simulator screens showing the light list, brightness dial and colour picker](preview.png)
+![Simulator screens showing the light list, brightness dial, colour wheel and white temperature slider](preview.png)
 
 See four switches at once. Tap a name to dim a light, change its colour or recall a scene. Save the lights and rooms you use most in **Favs**.
 
@@ -30,11 +30,16 @@ Your pairing survives restarts. If the saved IP stops working, the app looks for
 |---|---|
 | Switch a light or group | Tap its power button in the list or the centre of its dial. |
 | Dim | Drag the ring or press up or down for 5% steps. Setting a level turns the light on. |
-| Change colour | Tap the droplet or **White**, then a swatch. Controls depend on the target. The dial approximates the reported colour with a preset. |
+| Change colour | Tap **Colour** or the droplet. Drag around the wheel to select a hue and towards the centre to soften it. Tap **Apply**. |
+| Adjust white light | Open the picker and select **White**. Drag from warm to cool or choose **Warm** (about 2700 K), **Neutral** (4000 K) or **Cool** (about 6500 K). Tap **Apply white**. |
 | Recall a scene | Open a room or zone and tap **Scenes**. Create and edit scenes in the Hue app. |
 | Save a favourite | Open the dial, tap the gear and choose **Add favourite**. Store up to 32 per Bridge. |
 | Update readings | Tap **Refresh** below the list or in the gear menu. Switching tabs also refreshes. Changes from other controllers are not streamed. |
 | Go back | Press the red button. In the list, press it again to cycle tabs. |
+
+The picker shows the modes the Bridge reports for each light or group. A tunable white lamp opens directly in **White**. The slider and presets respect the reported temperature range. Screen colours are approximate. **Apply** turns the light on and sends your choice. Back discards the preview.
+
+On the wheel, press left or right to change hue and up or down for saturation. On the white slider, left or down warms the light and right or up cools it. The blue button applies the selection.
 
 **Trouble connecting?** Check that the Dot's clock is correct, the Bridge is reachable over IPv4 and your network allows multicast DNS. Guest Wi-Fi often isolates devices. Use **Scan again** to retry or the gear menu to change Bridges.
 
@@ -92,6 +97,7 @@ Hold Back and D-pad left for two seconds and release to return to KodeOS. For th
 
 - [UI](main/ui.c) uses LVGL and Kode's Outfit fonts. [Device entry point](main/app_main.c) connects it to the display and buttons.
 - [Bridge transport](main/bridge.c) handles mDNS, HTTPS and local storage outside the UI task. [Hue requests](main/hue.c) map room and zone commands to their grouped light services.
+- [Colour conversion](main/color.c) maps the wheel to CIE xy coordinates and clips to the lamp's colour gamut when available. White mode uses the Bridge's colour temperature command.
 - [Simulator](sim/) and [tests](test/test.c) use fake data. Please remove device IDs, access keys and private room names from bug reports.
 
 Released under [GPL-3.0-or-later](LICENSE). See [licence notices](NOTICE.md) for the template, dependencies and additional permissions.

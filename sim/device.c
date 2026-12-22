@@ -14,14 +14,14 @@ static lv_indev_data_t sample;
 static Job job;
 static int latency;
 static Target lamps[] = {
-    {ZONE,  "1", "Downstairs", true, 72, .area="a1", .color=true, .white=true, .shade=PRESETS},
-    {ZONE,  "2", "Upstairs", false, 40, .area="a2", .white=true, .shade=PRESETS},
-    {ROOM,  "3", "Salón", true, 72, .area="a3", .color=true, .white=true, .shade=PRESETS},
-    {ROOM,  "4", "Studio", false, 40, .area="a4", .white=true, .shade=PRESETS},
-    {LIGHT, "5", "Lámpara de pie", true, 72, .color=true, .white=true, .shade=PURPLE},
-    {LIGHT, "6", "Bookshelf", true, 72, .color=true, .white=true, .shade=WARM},
-    {LIGHT, "7", "Desk", false, 40, .white=true, .shade=NEUTRAL},
-    {LIGHT, "8", "Smart plug", false, .brightness=-1, .shade=PRESETS},
+    {ZONE,  "1", "Downstairs", true, 72, .area="a1", .color=true, .white=true, .tone={.hue=-1}},
+    {ZONE,  "2", "Upstairs", false, 40, .area="a2", .white=true, .tone={.hue=-1}},
+    {ROOM,  "3", "Salón", true, 72, .area="a3", .color=true, .white=true, .tone={.hue=-1}},
+    {ROOM,  "4", "Studio", false, 40, .area="a4", .white=true, .tone={.hue=-1}},
+    {LIGHT, "5", "Lámpara de pie", true, 72, .color=true, .white=true, .tone={.hue=276,.saturation=85}},
+    {LIGHT, "6", "Bookshelf", true, 72, .color=true, .white=true, .tone={.mirek=370}},
+    {LIGHT, "7", "Desk", false, 40, .white=true, .tone={.mirek=250}},
+    {LIGHT, "8", "Smart plug", false, .brightness=-1, .tone={.hue=-1}},
 };
 static const unsigned members[] = {3,12,3,12,1,2,4,8};
 
@@ -71,7 +71,7 @@ static Answer simulate(void)
         int i = atoi(job.target.rid)-1;
         for (int k = 4; k < 8; ++k) {
             if (!(members[i] & members[k])) continue;
-            if (job.action == COLOR) lamps[k].shade = job.choice;
+            if (job.action == COLOR) lamps[k].tone = job.tone;
             lamps[k].on = job.brightness > 0 || !job.target.on;
             if (job.brightness > 0 && lamps[k].brightness >= 0)
                 lamps[k].brightness = job.brightness;
@@ -119,6 +119,10 @@ static void read_touch(lv_indev_t *dev, lv_indev_data_t *data)
 void device_start(int pairing)
 {
     setup = notice = pairing;
+    for (size_t i=0; i<sizeof lamps / sizeof lamps[0]; ++i) {
+        lamps[i].coolest = 153;
+        lamps[i].warmest = 500;
+    }
     lv_init();
     lv_display_t *d = lv_display_create(410,502);
     lv_display_set_color_format(d,LV_COLOR_FORMAT_XRGB8888);
